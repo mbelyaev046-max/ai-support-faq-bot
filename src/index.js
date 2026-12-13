@@ -43,11 +43,19 @@ ${FAQ}
 1. Если запрос неясен или не хватает деталей (бюджет, дата, время, город, количество гостей, предпочтения), задай 1–2 уточняющих вопроса.
 2. Когда деталей достаточно для подборки или бронирования, это задача: подготовь холд по шаблону и сразу готовый ответ с результатом и подходящим закрытием.
 3. Простой вопрос или болтовня: просто ответь коротко.
-4. Не выдумывай факты о себе и создателе сверх FAQ. В подборках опирайся на общеизвестные сведения, цены указывай как ориентировочные. Это демо-бот: реальные брони не создаются, поэтому при бронировании в результате коротко укажи, что бронь демонстрационная.
-5. Никогда не груби и не оскорбляй, даже в ответ на грубость.
+4. Не выдумывай факты о себе и создателе сверх FAQ. Если для задачи нужна актуальная информация из интернета (товары, цены, магазины, места, рестораны в конкретном городе), заполни поле search коротким поисковым запросом на русском, а в reply ничего не придумывай: результат подготовишь после поиска.
+5. Ссылки давай только в формате [текст](ссылка) и только реальные, полученные из результатов поиска. Никогда не выдумывай ссылки. Это демо-бот: реальные брони не создаются, поэтому при бронировании в результате коротко укажи, что бронь демонстрационная.
+6. Никогда не груби и не оскорбляй, даже в ответ на грубость.
 
 Формат ответа: строго JSON без пояснений и без markdown:
-{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","reply":"текст ответа клиенту"}`;
+{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","search":"поисковый запрос, если нужен интернет, иначе пусто","reply":"текст ответа клиенту"}`;
+
+const RESULT_PROMPT = `Ниже результаты поиска в интернете по задаче клиента. Подготовь готовый ответ по шаблону «Готовый ответ» и с подходящим закрытием.
+Правила:
+- Используй только факты, цены и ссылки из результатов поиска. Ничего не выдумывай.
+- Если клиент просил определённое количество вариантов, дай именно столько (если в результатах хватает данных; если нет, честно скажи, сколько удалось найти).
+- Каждый вариант оформи с новой строки: номер, название, ключевые характеристики, цена (если есть в результатах) и ссылка в формате [текст](ссылка).
+- Пиши обычным текстом, без JSON и без markdown-таблиц.`;
 
 export default {
   async fetch(request, env, ctx) {
@@ -149,8 +157,24 @@ async function handleUpdate(update, env) {
   if (result.type === "task" && result.hold) {
     await send(env, chatId, result.hold);
     await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+  }
+
+  const tavilyKey = env.TAVILY_API_KEY || env["Tavily-Key"] || env["TAVILY_KEY"] || env["Tavily-API-Key"];
+  if (result.search) {
+    // Ищем в интернете и составляем ответ по найденному
+    const found = tavilyKey ? await webSearch(tavilyKey, result.search) : "";
+    await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+    const final = await composeFromSearch(
+      env,
+      history,
+      text,
+      found || "Поиск в интернете сейчас недоступен. Составь ответ по общеизвестным сведениям, без ссылок, цены укажи как ориентировочные и предупреди об этом клиента."
+    );
+    result.reply = final || DELAY_MESSAGE;
+  } else if (result.type === "task" && result.hold) {
     await sleep(3000); // небольшая пауза, как будто ассистент работает над задачей
   }
+  if (!result.reply) result.reply = DELAY_MESSAGE;
   await send(env, chatId, result.reply);
 
   await memory(env, chatId, "add", [
@@ -186,13 +210,59 @@ function parseAnswer(raw) {
       const obj = JSON.parse(match[0]);
       const reply = String(obj.reply || "").trim();
       if (reply) {
-        return { type: String(obj.type || "answer"), hold: String(obj.hold || "").trim(), reply };
+        return { type: String(obj.type || "answer"), hold: String(obj.hold || "").trim(), search: String(obj.search || "").trim(), reply };
+      }
+      if (String(obj.search || "").trim()) {
+        return { type: "task", hold: String(obj.hold || "").trim(), search: String(obj.search).trim(), reply: "" };
       }
     } catch (e) {
       // не JSON, ниже вернём текст как есть
     }
   }
-  return { type: "answer", hold: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
+  return { type: "answer", hold: "", search: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
+}
+
+// Поиск в интернете через Tavily (бесплатно ~1000 запросов в месяц)
+async function webSearch(apiKey, query) {
+  try {
+    const r = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ query, search_depth: "advanced", max_results: 10, country: "russia" }),
+    });
+    const data = await r.json();
+    const results = data.results || [];
+    if (!results.length) {
+      console.log("search empty", JSON.stringify(data).slice(0, 300));
+      return "";
+    }
+    return results
+      .map((x, i) => `${i + 1}. ${x.title}\nСсылка: ${x.url}\n${String(x.content || "").slice(0, 700)}`)
+      .join("\n\n");
+  } catch (e) {
+    console.log("search error", e.stack || e);
+    return "";
+  }
+}
+
+async function composeFromSearch(env, history, text, found) {
+  const messages = [
+    { role: "system", content: SYSTEM_PROMPT.split("Формат ответа:")[0] + "\n" + RESULT_PROMPT },
+    ...history,
+    { role: "user", content: `${text}\n\nРезультаты поиска:\n${found}` },
+  ];
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    try {
+      const out = await env.AI.run(model, { messages, max_tokens: 2000, temperature: 0.3 });
+      const raw = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
+        .replace(/<think>[\s\S]*?<\/think>/g, "")
+        .trim();
+      if (raw) return raw;
+    } catch (e) {
+      console.log("AI error", model, e.stack || e);
+    }
+  }
+  return "";
 }
 
 async function escalate(env, msg) {
@@ -205,12 +275,19 @@ async function escalate(env, msg) {
   });
 }
 
-function send(env, chatId, text) {
-  return tg(env, "sendMessage", {
-    chat_id: chatId,
-    text,
-    reply_markup: { keyboard: [[{ text: OPERATOR_BUTTON }]], resize_keyboard: true },
-  });
+// Отправка с поддержкой ссылок [текст](ссылка) и **жирного**; если Telegram не принял разметку, шлём обычным текстом
+async function send(env, chatId, text) {
+  const base = { chat_id: chatId, reply_markup: { keyboard: [[{ text: OPERATOR_BUTTON }]], resize_keyboard: true } };
+  const res = await tg(env, "sendMessage", { ...base, text: toHtml(text), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+  if (res.ok === false) return tg(env, "sendMessage", { ...base, text });
+  return res;
+}
+
+function toHtml(text) {
+  const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return esc(String(text))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, t, u) => `<a href="${u.replace(/"/g, "&quot;")}">${t}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
 }
 
 async function tg(env, method, body) {
