@@ -1,67 +1,53 @@
-// ИИ-бот поддержки для Telegram на Cloudflare Workers.
-// Отвечает своими словами, но только по фактам из FAQ ниже.
-// Если ответа в FAQ нет или клиент просит человека, передаёт вопрос оператору.
+// Персональный ИИ-ассистент в Telegram на Cloudflare Workers.
+// Работает по сценарию поддержки: приветствие → уточнение → холд → готовый ответ.
+// Помнит контекст диалога (Durable Object), не грубит, не выдумывает лишнего.
 
-// ===================== ЗДЕСЬ ТВОЙ FAQ =====================
-// Пиши в свободной форме: вопрос и ответ, факты, правила. Это пример, замени на свой.
-const COMPANY = "Сервис «Пример»";
+// ===================== НАСТРОЙКИ БОТА =====================
+const BOT_NAME = "AI Agency";
+
+const GREETING = `Здравствуйте! В чате Ваш персональный бот-помощник.
+
+Подскажите, пожалуйста, чем я могу вам помочь?`;
+
+// Сведения и правила, на которые опирается бот (твой FAQ)
 const FAQ = `
-В: Какой у вас график работы?
-О: Поддержка работает ежедневно с 9:00 до 21:00 по Москве.
+О боте и создателе:
+- Создатель бота: Максим Беляев, 27 лет, родом из Армении, город Гюмри.
+- Тематика: клиентская поддержка (Tech-Sup) и персональный помощник: подборки (комплектующие для ПК, интересные места, рестораны и т.п.), помощь с бронированием, ответы на вопросы.
 
-В: Как оформить возврат?
-О: Возврат возможен в течение 14 дней с момента покупки. Нужен номер заказа. Деньги возвращаются на ту же карту за 3–5 рабочих дней.
+Тон общения:
+- Эмпатия: показывай, что понимаешь ситуацию клиента, благодари за уточнения, извиняйся за неудобства.
+- Переход на оскорбления недопустим ни в коем случае, даже если клиент грубит. Оставайся вежливым и спокойным.
 
-В: Сколько стоит доставка?
-О: Доставка по городу 300 ₽, при заказе от 3000 ₽ бесплатно.
+Шаблоны (используй их смысл и структуру, но адаптируй под ситуацию, не копируй дословно):
+- Холд: «Спасибо, что уточнили! С радостью (контекст: создам подборку комплектующих / забронирую столик / сделаю подборку интересных мест). Вернусь к вам с ответом в течение 20 минут, но постараюсь как можно быстрее».
+- Готовый ответ: «(Контекст: составил для вас подборку / забронировал ресторан) (результат)».
+- Закрытие после подборки: «Пожалуйста, дайте знать, если вам понравится какой-то из вариантов. Помогу с бронированием или продолжу поиски».
+- Закрытие после бронирования: «Пожалуйста, дайте знать, если потребуется внести корректировку в бронирование. Буду рад вам помочь».
 `;
+
+const DELAY_MESSAGE = "Простите, пожалуйста, за задержку. Возникли технические сложности, уже разбираюсь. Напишите, пожалуйста, запрос ещё раз через минуту.";
 // ==========================================================
 
 const MODEL = "@cf/google/gemma-4-26b-a4b-it"; // основная бесплатная модель Workers AI
-const FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"; // запасная, если основная не ответила
-const ESCALATE = "[[ОПЕРАТОР]]";
+const FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"; // запасная
 const OPERATOR_BUTTON = "🙋 Позвать оператора";
+const HISTORY_LIMIT = 12; // сколько последних сообщений помнит бот
 
-// Инструкция для ИИ. Если оператор не подключён (нет OPERATOR_CHAT_ID), бот всегда отвечает сам.
-function systemPrompt(hasOperator) {
-  return `Ты дружелюбный сотрудник поддержки компании ${COMPANY}. Отвечай на русском, на «вы».
+const SYSTEM_PROMPT = `Ты персональный бот-помощник «${BOT_NAME}». Отвечай на русском, на «Вы», тепло и с эмпатией.
 
-Как отвечать:
-1. Факты бери только из базы знаний ниже. Не выдумывай цены, сроки, условия, адреса, ссылки и обещания, которых там нет.
-2. Не копируй базу дословно: переформулируй под конкретный вопрос и ситуацию клиента. Можно делать простые выводы из фактов (например, посчитать, укладывается ли клиент в срок возврата).
-3. Пиши коротко и по-человечески: 1–4 предложения, без канцелярита.
-4. Если нужного факта в базе нет, сам вежливо скажи, что такой информации у тебя нет, и предложи то, с чем можешь помочь по базе. Не говори, что передаёшь вопрос кому-то.
-5. На приветствия, благодарности и уточнения отвечай сам, коротко.
-6. На темы, не связанные с компанией, вежливо скажи, что помогаешь только по вопросам ${COMPANY}.${hasOperator ? `
-7. Только если клиент прямо просит живого человека или оператора, ответь ровно строкой ${ESCALATE}.` : ""}
+Сведения и правила (FAQ):
+${FAQ}
 
-База знаний:
-${FAQ}`;
-}
+Как работать:
+1. Если запрос неясен или не хватает деталей (бюджет, дата, время, город, количество гостей, предпочтения), задай 1–2 уточняющих вопроса.
+2. Когда деталей достаточно для подборки или бронирования, это задача: подготовь холд по шаблону и сразу готовый ответ с результатом и подходящим закрытием.
+3. Простой вопрос или болтовня: просто ответь коротко.
+4. Не выдумывай факты о себе и создателе сверх FAQ. В подборках опирайся на общеизвестные сведения, цены указывай как ориентировочные. Это демо-бот: реальные брони не создаются, поэтому при бронировании в результате коротко укажи, что бронь демонстрационная.
+5. Никогда не груби и не оскорбляй, даже в ответ на грубость.
 
-async function askAI(env, text) {
-  const hasOperator = Boolean(env.OPERATOR_CHAT_ID);
-  for (const model of [MODEL, FALLBACK_MODEL]) {
-    try {
-      const out = await env.AI.run(model, {
-        messages: [
-          { role: "system", content: systemPrompt(hasOperator) },
-          { role: "user", content: text },
-        ],
-        max_tokens: 1000,
-        temperature: 0.4,
-      });
-      const answer = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
-        .replace(/<think>[\s\S]*?<\/think>/g, "")
-        .trim();
-      if (answer) return answer;
-      console.log("empty answer from", model, JSON.stringify(out).slice(0, 500));
-    } catch (e) {
-      console.log("AI error", model, e.stack || e);
-    }
-  }
-  return "";
-}
+Формат ответа: строго JSON без пояснений и без markdown:
+{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","reply":"текст ответа клиенту"}`;
 
 export default {
   async fetch(request, env, ctx) {
@@ -77,7 +63,7 @@ export default {
         secret_token: secret,
         allowed_updates: ["message"],
       });
-      return new Response(JSON.stringify(res, null, 2), { headers: { "content-type": "application/json; charset=utf-8" } });
+      return json(res);
     }
 
     if (url.pathname === "/webhook" && request.method === "POST") {
@@ -93,6 +79,34 @@ export default {
   },
 };
 
+// Память диалога: отдельное хранилище на каждый чат
+export class ChatMemory {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+  async fetch(request) {
+    const { op, items } = await request.json();
+    if (op === "get") return json((await this.storage.get("history")) || []);
+    if (op === "reset") {
+      await this.storage.delete("history");
+      return json([]);
+    }
+    if (op === "add") {
+      const history = ((await this.storage.get("history")) || []).concat(items).slice(-HISTORY_LIMIT);
+      await this.storage.put("history", history);
+      return json(history);
+    }
+    return json({ error: "unknown op" });
+  }
+}
+
+async function memory(env, chatId, op, items) {
+  if (!env.MEMORY) return [];
+  const stub = env.MEMORY.get(env.MEMORY.idFromName(String(chatId)));
+  const r = await stub.fetch("https://memory/", { method: "POST", body: JSON.stringify({ op, items }) });
+  return r.json();
+}
+
 async function handleUpdate(update, env) {
   const msg = update.message;
   if (!msg || !msg.text) return;
@@ -100,49 +114,94 @@ async function handleUpdate(update, env) {
   const text = msg.text.trim();
   const operatorId = String(env.OPERATOR_CHAT_ID || "");
 
-  // Оператор отвечает клиенту: свайп-ответ (reply) на пересланный вопрос
-  if (String(chatId) === operatorId && msg.reply_to_message) {
+  // Оператор отвечает клиенту: reply на пересланный вопрос
+  if (operatorId && String(chatId) === operatorId && msg.reply_to_message) {
     const m = (msg.reply_to_message.text || "").match(/#id(-?\d+)/);
     if (m) {
-      await send(env, m[1], `Ответ оператора:\n${text}`);
+      await send(env, m[1], text);
       await send(env, chatId, "✅ Отправлено клиенту");
       return;
     }
   }
 
-  if (text === "/start") {
-    return send(env, chatId, `Здравствуйте! Я ИИ-помощник поддержки ${COMPANY}. Задайте вопрос, а если понадобится человек, нажмите кнопку ниже.`);
+  if (text === "/start" || text === "/reset") {
+    await memory(env, chatId, "reset");
+    return send(env, chatId, GREETING);
   }
   if (text === "/id") {
     return send(env, chatId, `Ваш chat id: ${chatId}`);
   }
   if (text === OPERATOR_BUTTON) {
-    if (!env.OPERATOR_CHAT_ID) {
-      return send(env, chatId, "Сейчас на связи только я, ИИ-помощник. Напишите ваш вопрос, постараюсь помочь.");
+    if (!operatorId) {
+      return send(env, chatId, "Сейчас на связи я, Ваш бот-помощник. Опишите, пожалуйста, вопрос, и я с радостью помогу.");
     }
-    return escalate(env, msg, "Клиент нажал «Позвать оператора»");
+    return escalate(env, msg);
   }
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+  const history = await memory(env, chatId, "get");
+  const result = await askAI(env, history, text);
 
-  const answer = await askAI(env, text);
-  if (!answer) {
-    return send(env, chatId, "Извините, сейчас не получается ответить. Попробуйте, пожалуйста, ещё раз через минуту.");
+  if (!result) {
+    return send(env, chatId, DELAY_MESSAGE);
   }
-  if (answer.includes(ESCALATE)) {
-    return escalate(env, msg, "Клиент просит оператора");
+
+  if (result.type === "task" && result.hold) {
+    await send(env, chatId, result.hold);
+    await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+    await sleep(3000); // небольшая пауза, как будто ассистент работает над задачей
   }
-  return send(env, chatId, answer);
+  await send(env, chatId, result.reply);
+
+  await memory(env, chatId, "add", [
+    { role: "user", content: text },
+    { role: "assistant", content: [result.hold, result.reply].filter(Boolean).join("\n\n") },
+  ]);
 }
 
-async function escalate(env, msg, reason) {
-  await send(env, msg.chat.id, "Передал ваш вопрос оператору, он ответит здесь же в рабочее время.");
-  if (!env.OPERATOR_CHAT_ID) return;
+async function askAI(env, history, text) {
+  const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: text }];
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    try {
+      const out = await env.AI.run(model, { messages, max_tokens: 1500, temperature: 0.5 });
+      const raw = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
+        .replace(/<think>[\s\S]*?<\/think>/g, "")
+        .trim();
+      const parsed = parseAnswer(raw);
+      if (parsed) return parsed;
+      console.log("empty answer from", model, JSON.stringify(out).slice(0, 500));
+    } catch (e) {
+      console.log("AI error", model, e.stack || e);
+    }
+  }
+  return null;
+}
+
+// Достаём JSON из ответа модели; если модель ответила обычным текстом, используем его как есть
+function parseAnswer(raw) {
+  if (!raw) return null;
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const obj = JSON.parse(match[0]);
+      const reply = String(obj.reply || "").trim();
+      if (reply) {
+        return { type: String(obj.type || "answer"), hold: String(obj.hold || "").trim(), reply };
+      }
+    } catch (e) {
+      // не JSON, ниже вернём текст как есть
+    }
+  }
+  return { type: "answer", hold: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
+}
+
+async function escalate(env, msg) {
+  await send(env, msg.chat.id, "Спасибо, что написали! Передал ваш запрос специалисту, он ответит здесь же.");
   const who = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ");
   const user = msg.from.username ? `@${msg.from.username}` : "без username";
   await tg(env, "sendMessage", {
     chat_id: env.OPERATOR_CHAT_ID,
-    text: `🔔 Вопрос для оператора (${reason})\nОт: ${who} (${user}) #id${msg.chat.id}\n\n${msg.text}\n\nЧтобы ответить, сделай reply на это сообщение.`,
+    text: `🔔 Клиент просит оператора\nОт: ${who} (${user}) #id${msg.chat.id}\n\nЧтобы ответить, сделай reply на это сообщение.`,
   });
 }
 
@@ -161,6 +220,14 @@ async function tg(env, method, body) {
     body: JSON.stringify(body),
   });
   return r.json();
+}
+
+function json(data) {
+  return new Response(JSON.stringify(data, null, 2), { headers: { "content-type": "application/json; charset=utf-8" } });
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 async function webhookSecret(token) {
