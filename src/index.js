@@ -62,7 +62,7 @@ ${FAQ}
 После этого сразу займусь подборкой.
 
 Формат ответа: строго JSON (переносы строк внутри строк пиши как \\n), без пояснений и без обёртки из обратных кавычек:
-{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","search":"поисковый запрос, если нужен интернет, иначе пусто","reply":"текст ответа клиенту"}`;
+{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","search":"поисковый запрос, если нужен интернет, иначе пусто","site":"домен сайта, если клиент просит искать на конкретном сайте (например avito.ru), иначе пусто","reply":"текст ответа клиенту"}`;
 
 const RESULT_PROMPT = `Ниже результаты поиска в интернете по задаче клиента. Подготовь готовый ответ по шаблону «Готовый ответ» и с подходящим закрытием.
 Правила:
@@ -177,7 +177,7 @@ async function handleUpdate(update, env) {
   const tavilyKey = env.TAVILY_API_KEY || env["Tavily-Key"] || env["TAVILY_KEY"] || env["Tavily-API-Key"];
   if (result.search) {
     // Ищем в интернете и составляем ответ по найденному
-    const found = tavilyKey ? await webSearch(tavilyKey, result.search) : "";
+    const found = tavilyKey ? await webSearch(tavilyKey, result.search, result.site) : "";
     await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
     const final = await composeFromSearch(
       env,
@@ -198,14 +198,28 @@ async function handleUpdate(update, env) {
   ]);
 }
 
+// Достаём текст из ответа Workers AI (бывает строкой, объектом или в формате choices)
+function extractText(out) {
+  let v = out?.response ?? out?.choices?.[0]?.message?.content ?? "";
+  if (v && typeof v === "object") v = JSON.stringify(v);
+  return String(v).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+}
+
+// Превращаем что угодно (строку, массив, объект) в читаемый текст
+function asText(v) {
+  if (v == null) return "";
+  if (typeof v === "string") return v.trim();
+  if (Array.isArray(v)) return v.map(asText).filter(Boolean).join("\n\n");
+  if (typeof v === "object") return Object.values(v).map(asText).filter(Boolean).join("\n");
+  return String(v);
+}
+
 async function askAI(env, history, text) {
   const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: text }];
   for (const model of [MODEL, FALLBACK_MODEL]) {
     try {
       const out = await env.AI.run(model, { messages, max_tokens: 1500, temperature: 0.5 });
-      const raw = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
-        .replace(/<think>[\s\S]*?<\/think>/g, "")
-        .trim();
+      const raw = extractText(out);
       const parsed = parseAnswer(raw);
       if (parsed) return parsed;
       console.log("empty answer from", model, JSON.stringify(out).slice(0, 500));
@@ -223,27 +237,30 @@ function parseAnswer(raw) {
   if (match) {
     try {
       const obj = JSON.parse(match[0]);
-      const reply = String(obj.reply || "").trim();
-      if (reply) {
-        return { type: String(obj.type || "answer"), hold: String(obj.hold || "").trim(), search: String(obj.search || "").trim(), reply };
-      }
-      if (String(obj.search || "").trim()) {
-        return { type: "task", hold: String(obj.hold || "").trim(), search: String(obj.search).trim(), reply: "" };
-      }
+      const reply = asText(obj.reply);
+      const res = { type: asText(obj.type) || "answer", hold: asText(obj.hold), search: asText(obj.search), site: asText(obj.site), reply };
+      if (res.search) res.type = "task";
+      if (reply || res.search) return res;
     } catch (e) {
       // не JSON, ниже вернём текст как есть
     }
   }
-  return { type: "answer", hold: "", search: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
+  return { type: "answer", hold: "", search: "", site: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
 }
 
 // Поиск в интернете через Tavily (бесплатно ~1000 запросов в месяц)
-async function webSearch(apiKey, query) {
+async function webSearch(apiKey, query, site) {
   try {
     const r = await fetch("https://api.tavily.com/search", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ query, search_depth: "advanced", max_results: 10, country: "russia" }),
+      body: JSON.stringify({
+        query,
+        search_depth: "advanced",
+        max_results: 10,
+        country: "russia",
+        ...(site ? { include_domains: [site.replace(/^https?:\/\//, "").replace(/\/.*$/, "")] } : {}),
+      }),
     });
     const data = await r.json();
     const results = data.results || [];
@@ -269,9 +286,14 @@ async function composeFromSearch(env, history, text, found) {
   for (const model of [MODEL, FALLBACK_MODEL]) {
     try {
       const out = await env.AI.run(model, { messages, max_tokens: 2000, temperature: 0.3 });
-      const raw = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
-        .replace(/<think>[\s\S]*?<\/think>/g, "")
-        .trim();
+      let raw = extractText(out);
+      // если модель всё же ответила JSON-ом, берём из него текст
+      if (raw.startsWith("{")) {
+        try {
+          const obj = JSON.parse(raw);
+          raw = asText(obj.reply ?? obj);
+        } catch (e) {}
+      }
       if (raw) return raw;
     } catch (e) {
       console.log("AI error", model, e.stack || e);
