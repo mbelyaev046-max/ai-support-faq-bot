@@ -17,20 +17,51 @@ const FAQ = `
 `;
 // ==========================================================
 
-const MODEL = "@cf/google/gemma-4-26b-a4b-it"; // бесплатная модель Workers AI
+const MODEL = "@cf/google/gemma-4-26b-a4b-it"; // основная бесплатная модель Workers AI
+const FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"; // запасная, если основная не ответила
 const ESCALATE = "[[ОПЕРАТОР]]";
 const OPERATOR_BUTTON = "🙋 Позвать оператора";
 
-const SYSTEM_PROMPT = `Ты вежливый сотрудник поддержки компании ${COMPANY}. Отвечай на русском.
-Правила:
-1. Используй только факты из базы знаний ниже. Ничего не придумывай: никаких цен, сроков, условий, ссылок и обещаний, которых нет в базе.
-2. Не копируй базу дословно. Сформулируй ответ своими словами под конкретный вопрос и ситуацию клиента, коротко (1–4 предложения).
-3. Если в базе нет ответа на вопрос, или клиент просит человека, или он раздражён и жалуется, ответь ровно строкой ${ESCALATE} и больше ничего.
-4. На приветствия и благодарности отвечай коротко и предлагай помощь.
-5. Не обсуждай темы, не связанные с компанией: вежливо скажи, что помогаешь только по вопросам ${COMPANY}.
+// Инструкция для ИИ. Если оператор не подключён (нет OPERATOR_CHAT_ID), бот всегда отвечает сам.
+function systemPrompt(hasOperator) {
+  return `Ты дружелюбный сотрудник поддержки компании ${COMPANY}. Отвечай на русском, на «вы».
+
+Как отвечать:
+1. Факты бери только из базы знаний ниже. Не выдумывай цены, сроки, условия, адреса, ссылки и обещания, которых там нет.
+2. Не копируй базу дословно: переформулируй под конкретный вопрос и ситуацию клиента. Можно делать простые выводы из фактов (например, посчитать, укладывается ли клиент в срок возврата).
+3. Пиши коротко и по-человечески: 1–4 предложения, без канцелярита.
+4. Если нужного факта в базе нет, сам вежливо скажи, что такой информации у тебя нет, и предложи то, с чем можешь помочь по базе. Не говори, что передаёшь вопрос кому-то.
+5. На приветствия, благодарности и уточнения отвечай сам, коротко.
+6. На темы, не связанные с компанией, вежливо скажи, что помогаешь только по вопросам ${COMPANY}.${hasOperator ? `
+7. Только если клиент прямо просит живого человека или оператора, ответь ровно строкой ${ESCALATE}.` : ""}
 
 База знаний:
 ${FAQ}`;
+}
+
+async function askAI(env, text) {
+  const hasOperator = Boolean(env.OPERATOR_CHAT_ID);
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    try {
+      const out = await env.AI.run(model, {
+        messages: [
+          { role: "system", content: systemPrompt(hasOperator) },
+          { role: "user", content: text },
+        ],
+        max_tokens: 1000,
+        temperature: 0.4,
+      });
+      const answer = String(out.response ?? out.choices?.[0]?.message?.content ?? "")
+        .replace(/<think>[\s\S]*?<\/think>/g, "")
+        .trim();
+      if (answer) return answer;
+      console.log("empty answer from", model, JSON.stringify(out).slice(0, 500));
+    } catch (e) {
+      console.log("AI error", model, e.stack || e);
+    }
+  }
+  return "";
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -86,30 +117,20 @@ async function handleUpdate(update, env) {
     return send(env, chatId, `Ваш chat id: ${chatId}`);
   }
   if (text === OPERATOR_BUTTON) {
+    if (!env.OPERATOR_CHAT_ID) {
+      return send(env, chatId, "Сейчас на связи только я, ИИ-помощник. Напишите ваш вопрос, постараюсь помочь.");
+    }
     return escalate(env, msg, "Клиент нажал «Позвать оператора»");
   }
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
 
-  let answer = "";
-  try {
-    const out = await env.AI.run(MODEL, {
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: text },
-      ],
-      max_tokens: 400,
-      temperature: 0.3,
-    });
-    answer = (out.response ?? out.choices?.[0]?.message?.content ?? "")
-      .replace(/<think>[\s\S]*?<\/think>/g, "")
-      .trim();
-  } catch (e) {
-    console.log("AI error", e.stack || e);
+  const answer = await askAI(env, text);
+  if (!answer) {
+    return send(env, chatId, "Извините, сейчас не получается ответить. Попробуйте, пожалуйста, ещё раз через минуту.");
   }
-
-  if (!answer || answer.includes(ESCALATE)) {
-    return escalate(env, msg, answer ? "Нет ответа в FAQ" : "Ошибка ИИ");
+  if (answer.includes(ESCALATE)) {
+    return escalate(env, msg, "Клиент просит оператора");
   }
   return send(env, chatId, answer);
 }
