@@ -34,6 +34,8 @@ ${FAQ}`;
 
 export default {
   async fetch(request, env, ctx) {
+    // Поддерживаем оба варианта имени секрета: TELEGRAM_TOKEN и Telegram-Token
+    env.TELEGRAM_TOKEN = (env.TELEGRAM_TOKEN || env["Telegram-Token"] || "").trim();
     const url = new URL(request.url);
     const secret = await webhookSecret(env.TELEGRAM_TOKEN);
 
