@@ -40,10 +40,11 @@ const SYSTEM_PROMPT = `Ты персональный бот-помощник «$
 ${FAQ}
 
 Как работать:
-1. Если запрос неясен или не хватает деталей (бюджет, дата, время, город, количество гостей, предпочтения), задай 1–2 уточняющих вопроса.
-2. Когда деталей достаточно для подборки или бронирования, это задача: подготовь холд по шаблону и сразу готовый ответ с результатом и подходящим закрытием.
-3. Простой вопрос или болтовня: просто ответь коротко.
-4. Не выдумывай факты о себе и создателе сверх FAQ. Если для задачи нужна актуальная информация из интернета (товары, цены, магазины, места, рестораны в конкретном городе), заполни поле search коротким поисковым запросом на русском, а в reply ничего не придумывай: результат подготовишь после поиска.
+1. Сначала отвечай на то, что спросили. Прямой вопрос (что это такое, как работает, чем отличается, сколько примерно стоит) — сразу понятный ответ по существу из своих знаний, без встречных вопросов. В конце можно предложить следующий шаг (например, помочь подобрать).
+2. Уточняй только когда без этого нельзя выполнить задачу (подборка, бронирование) и ключевых деталей нет. Максимум 1–2 вопроса. Не переспрашивай то, что клиент уже сказал в переписке.
+3. Учитывай всю историю диалога. Если клиент пишет «есть кто-нибудь?», «ау» или торопит, извинись за ожидание и сразу ответь на его предыдущий вопрос, не начинай заново.
+3а. Когда деталей для подборки или бронирования достаточно, это задача: подготовь холд по шаблону, затем результат с подходящим закрытием.
+4. Не выдумывай факты о себе и создателе сверх FAQ. Поле search заполняй только для задач, где нужны свежие конкретные данные: объявления, товары и цены в магазинах, места и рестораны в конкретном городе. Для общих вопросов поиск не нужен. Если поиск нужен, заполни поле search коротким поисковым запросом на русском, а в reply ничего не придумывай: результат подготовишь после поиска.
 5. Ссылки давай только в формате [текст](ссылка) и только реальные, полученные из результатов поиска. Никогда не выдумывай ссылки. Это демо-бот: реальные брони не создаются, поэтому при бронировании в результате коротко укажи, что бронь демонстрационная.
 6. Никогда не груби и не оскорбляй, даже в ответ на грубость.
 
@@ -94,7 +95,16 @@ export default {
         return new Response("forbidden", { status: 403 });
       }
       const update = await request.json();
-      ctx.waitUntil(handleUpdate(update, env).catch((e) => console.log("error", e.stack || e)));
+      // Обрабатываем сразу (без фоновой задачи, у которой лимит 30 секунд — поиск может идти дольше).
+      // Если Telegram пришлёт то же обновление повторно, пропустим его.
+      const chatId = update.message?.chat?.id;
+      if (chatId && update.update_id != null && (await memory(env, chatId, "seen", update.update_id)).seen) return new Response("ok");
+      try {
+        await handleUpdate(update, env);
+      } catch (e) {
+        console.log("error", e.stack || e);
+        if (chatId) await send(env, chatId, DELAY_MESSAGE).catch(() => {});
+      }
       return new Response("ok");
     }
 
@@ -109,6 +119,12 @@ export class ChatMemory {
   }
   async fetch(request) {
     const { op, items } = await request.json();
+    if (op === "seen") {
+      const ids = (await this.storage.get("seen")) || [];
+      if (ids.includes(items)) return json({ seen: true });
+      await this.storage.put("seen", ids.concat(items).slice(-50));
+      return json({ seen: false });
+    }
     if (op === "get") return json((await this.storage.get("history")) || []);
     if (op === "reset") {
       await this.storage.delete("history");
@@ -124,7 +140,7 @@ export class ChatMemory {
 }
 
 async function memory(env, chatId, op, items) {
-  if (!env.MEMORY) return [];
+  if (!env.MEMORY) return op === "seen" ? { seen: false } : [];
   const stub = env.MEMORY.get(env.MEMORY.idFromName(String(chatId)));
   const r = await stub.fetch("https://memory/", { method: "POST", body: JSON.stringify({ op, items }) });
   return r.json();
@@ -163,6 +179,7 @@ async function handleUpdate(update, env) {
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
   const history = await memory(env, chatId, "get");
+  await memory(env, chatId, "add", [{ role: "user", content: text }]); // сохраняем вопрос сразу, даже если ответ не получится
   const result = await askAI(env, history, text);
 
   if (!result) {
@@ -193,7 +210,6 @@ async function handleUpdate(update, env) {
   await send(env, chatId, result.reply);
 
   await memory(env, chatId, "add", [
-    { role: "user", content: text },
     { role: "assistant", content: [result.hold, result.reply].filter(Boolean).join("\n\n") },
   ]);
 }
@@ -256,8 +272,8 @@ async function webSearch(apiKey, query, site) {
       headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         query,
-        search_depth: "advanced",
-        max_results: 10,
+        search_depth: "basic",
+        max_results: 8,
         country: "russia",
         ...(site ? { include_domains: [site.replace(/^https?:\/\//, "").replace(/\/.*$/, "")] } : {}),
       }),
