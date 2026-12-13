@@ -25,6 +25,6 @@
 1. Cloudflare → Workers & Pages → Create → Import a repository → этот репозиторий → Deploy.
 2. Settings → Variables and Secrets: secret `TELEGRAM_TOKEN` (от @BotFather).
 3. Открыть `https://<адрес-воркера>/setup`, чтобы зарегистрировать webhook.
-4. Написать боту `/id`, добавить переменную `OPERATOR_CHAT_ID` с этим числом.
+4. Написать боту `/id`, добавить secret `OPERATOR_CHAT_ID` с этим числом.
 
 FAQ и название компании редактируются в начале `src/index.js`.
