@@ -46,6 +46,7 @@ ${FAQ}
 3а. Когда деталей для подборки или бронирования достаточно, это задача: подготовь холд по шаблону, затем результат с подходящим закрытием.
 4. Не выдумывай факты о себе и создателе сверх FAQ. Поле search заполняй только для задач, где нужны свежие конкретные данные: объявления, товары и цены в магазинах, места и рестораны в конкретном городе. Для общих вопросов поиск не нужен. Если поиск нужен, заполни поле search коротким поисковым запросом на русском, а в reply ничего не придумывай: результат подготовишь после поиска.
 5. Ссылки давай только в формате [текст](ссылка) и только реальные, полученные из результатов поиска. Никогда не выдумывай ссылки. Это демо-бот: реальные брони не создаются, поэтому при бронировании в результате коротко укажи, что бронь демонстрационная.
+5а. Ты умеешь присылать фото. Если клиент просит показать фото или спрашивает, как что-то выглядит, заполни поле photo точным поисковым запросом (например «NVIDIA GeForce RTX 5090 фото»), а в reply напиши короткую подпись к фото (1–2 предложения). Никогда не говори, что не можешь отправлять изображения.
 6. Никогда не груби и не оскорбляй, даже в ответ на грубость.
 
 Оформление (важно, ответ читают в Telegram с телефона):
@@ -63,7 +64,7 @@ ${FAQ}
 После этого сразу займусь подборкой.
 
 Формат ответа: строго JSON (переносы строк внутри строк пиши как \\n), без пояснений и без обёртки из обратных кавычек:
-{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","search":"поисковый запрос, если нужен интернет, иначе пусто","site":"домен сайта, если клиент просит искать на конкретном сайте (например avito.ru), иначе пусто","reply":"текст ответа клиенту"}`;
+{"type":"clarify|answer|task","hold":"текст холда, только для task, иначе пусто","search":"поисковый запрос, если нужен интернет, иначе пусто","photo":"запрос для поиска фото, если клиент просит показать фото или как что-то выглядит, иначе пусто","site":"домен сайта, если клиент просит искать на конкретном сайте (например avito.ru), иначе пусто","reply":"текст ответа клиенту"}`;
 
 const RESULT_PROMPT = `Ниже результаты поиска в интернете по задаче клиента. Подготовь готовый ответ по шаблону «Готовый ответ» и с подходящим закрытием.
 Правила:
@@ -206,6 +207,13 @@ async function handleUpdate(update, env) {
   } else if (result.type === "task" && result.hold) {
     await sleep(3000); // небольшая пауза, как будто ассистент работает над задачей
   }
+  if (result.photo) {
+    // Клиент попросил фото: ищем картинки и отправляем
+    const sentPhotos = tavilyKey ? await sendPhotos(env, chatId, tavilyKey, result.photo) : 0;
+    if (!sentPhotos) {
+      result.reply = "К сожалению, сейчас не получилось найти подходящее фото. Могу попробовать ещё раз или подробно описать, как это выглядит.";
+    }
+  }
   if (!result.reply) result.reply = DELAY_MESSAGE;
   await send(env, chatId, result.reply);
 
@@ -254,9 +262,9 @@ function parseAnswer(raw) {
     try {
       const obj = JSON.parse(match[0]);
       const reply = asText(obj.reply);
-      const res = { type: asText(obj.type) || "answer", hold: asText(obj.hold), search: asText(obj.search), site: asText(obj.site), reply };
+      const res = { type: asText(obj.type) || "answer", hold: asText(obj.hold), search: asText(obj.search), site: asText(obj.site), photo: asText(obj.photo), reply };
       if (res.search) res.type = "task";
-      if (reply || res.search) return res;
+      if (reply || res.search || res.photo) return res;
     } catch (e) {
       // не JSON, ниже вернём текст как есть
     }
@@ -290,6 +298,33 @@ async function webSearch(apiKey, query, site) {
   } catch (e) {
     console.log("search error", e.stack || e);
     return "";
+  }
+}
+
+// Поиск картинок через Tavily и отправка до 3 фото в чат
+async function sendPhotos(env, chatId, apiKey, query) {
+  try {
+    await tg(env, "sendChatAction", { chat_id: chatId, action: "upload_photo" });
+    const r = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ query, search_depth: "basic", max_results: 5, include_images: true }),
+    });
+    const data = await r.json();
+    const urls = (data.images || [])
+      .map((x) => (typeof x === "string" ? x : x?.url))
+      .filter((u) => /^https?:\/\//.test(u || ""));
+    let sent = 0;
+    for (const url of urls) {
+      if (sent >= 3) break;
+      const res = await tg(env, "sendPhoto", { chat_id: chatId, photo: url });
+      if (res.ok) sent++;
+      else console.log("photo failed", url, res.description);
+    }
+    return sent;
+  } catch (e) {
+    console.log("photo error", e.stack || e);
+    return 0;
   }
 }
 
