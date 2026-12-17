@@ -26,7 +26,7 @@
   input, select, textarea { font: inherit; color: var(--text); background: var(--bg2); border: 1px solid #2c313c;
     border-radius: 10px; padding: 9px 11px; width: 100%; outline: none; }
   .hidden { display: none !important; }
-  .screen { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  .screen { position: fixed; top: 0; left: 0; right: 0; height: var(--tg-viewport-stable-height, 100%); display: flex; flex-direction: column; }
 
   /* Меню */
   #menu { align-items: center; justify-content: center; text-align: center; padding: 24px;
@@ -50,12 +50,12 @@
   .pill.danger { background: #4a1f22; color: #ffb3b5; }
   .pill.warn { background: #4a3a1a; color: #ffd391; }
   .pill.ok { background: #18402b; color: #9ff0c3; }
-  main { flex: 1; overflow: hidden; position: relative; }
+  main { flex: 1; min-height: 0; overflow: hidden; position: relative; }
   .tab { position: absolute; inset: 0; display: flex; flex-direction: column; }
-  nav { display: flex; background: var(--bg2); border-top: 1px solid #262a33; padding-bottom: env(safe-area-inset-bottom); }
-  nav button { flex: 1; background: none; padding: 9px 0 8px; color: var(--hint); font-size: 12px; }
-  nav button b { display: block; font-size: 20px; }
-  nav button.active { color: var(--accent); }
+  nav { display: flex; gap: 6px; background: var(--bg2); border-bottom: 1px solid #262a33; padding: 6px 8px 8px; }
+  nav button { flex: 1; background: #262b35; border-radius: 10px; padding: 8px 4px; color: var(--text); font-size: 14px; font-weight: 600; }
+  nav button b { font-size: 16px; margin-right: 4px; }
+  nav button.active { background: var(--accent); color: #1a1406; }
   .badge { background: var(--danger); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; margin-left: 3px; }
 
   /* Брифинг */
@@ -151,6 +151,11 @@
     <span class="pill hidden" id="timerPill"></span>
     <span class="pill" id="violPill">⚠ 0</span>
   </header>
+  <nav>
+    <button data-tab="chat" class="active"><b>💬</b>Чат<span class="badge hidden" id="chatBadge">!</span></button>
+    <button data-tab="picker"><b>🔎</b>Подборщик</button>
+    <button data-tab="rules"><b>📋</b>Правила</button>
+  </nav>
   <main>
     <!-- Вкладка: чат -->
     <div class="tab" id="tab-chat">
@@ -171,6 +176,11 @@
             <li><b>Бронирование.</b> Звони в заведение прямо из карточки. Уточни: свободные столы, депозит (что входит, как и до какого срока оплатить, условия возврата), сколько держат бронь при опоздании, ограничение по времени, дресс-код, привилегии. Если бронь не на сегодня — попроси подтвердить её клиенту по СМС, а не звонком.</li>
           </ol>
           <p class="muted">⏱ В игре время ускорено: 1 минута холда ≈ 7,5 секунды. Время смены видно сверху.</p>
+        </div>
+        <div class="brief"><h2>Как работать</h2>
+          <p>Вверху три вкладки: <b>💬 Чат</b> — переписка с клиентом, <b>🔎 Подборщик</b> — каталог заведений, <b>📋 Правила</b>.</p>
+          <p>В Подборщике выбери раздел и регион, найди заведения фильтрами, добавь 3 варианта кнопкой «＋ В подборку» и нажми «Отправить клиенту». В карточке заведения есть кнопка <b>📞 Позвонить</b>: узнай про свободные столы и условия, после этого появится кнопка «Оформить бронь».</p>
+          <p style="color:var(--danger)"><b>Грубость, мат или оскорбления в адрес клиента или сотрудников заведения = мгновенное увольнение.</b></p>
         </div>
         <button class="btn gold big" style="width:100%" id="getChatBtn">Получить чат</button>
         <div style="height:16px"></div>
@@ -225,11 +235,6 @@
       <div class="scroll" id="rulesCopy"></div>
     </div>
   </main>
-  <nav>
-    <button data-tab="chat" class="active"><b>💬</b>Чат<span class="badge hidden" id="chatBadge">!</span></button>
-    <button data-tab="picker"><b>🔎</b>Подборщик</button>
-    <button data-tab="rules"><b>📋</b>Правила</button>
-  </nav>
 </section>
 
 <!-- ЗВОНОК -->
@@ -494,7 +499,7 @@ function startChat() {
   S.scenario = newScenario();
   if (!S.scenario) { toast("Не удалось создать сценарий, попробуйте ещё раз"); return; }
   Object.assign(S, { chat: [], violations: [], selection: new Set(), calls: {}, booking: null, hold: null, pendingEvent: "",
-    firstAnswered: false, finished: false, bookingReported: false, clientChoice: null });
+    firstAnswered: false, finished: false, fired: false, bookingReported: false, clientChoice: null });
   $("chatList").innerHTML = "";
   $("briefing").classList.add("hidden"); $("chatWrap").classList.remove("hidden");
   addSystem(`Чат №${S.chatsDone + 1} · ${clockText(S.clock)}`);
@@ -537,11 +542,23 @@ function holdMinutes(text) {
   if (/в течение час|через час/.test(t)) return 60;
   return 0;
 }
+// Грубость оператора: мат и оскорбления — мгновенное увольнение
+const RE_RUDE = /(?<![а-яё])(на|по|от|за|вы|у|до|пере|при|рас|раз|съ|отъ|подъ|въ|о)?(ху[йеёияю]|пизд|еб[ауеилнт]|ёб|бля|сук[аиу](?![а-яё]{2})|мудак|мудил|пид[оа]?р|залуп|отсос|соси(?!с)|сосать|гандон|долбо|дебил|идиот|кретин|тупиц|тупая|тупой|урод|шлюх|заткни|говн|дерьм|чмо|лох(?![а-яё]))/i;
+function checkRude(text, where) {
+  if (!RE_RUDE.test(text.toLowerCase())) return false;
+  S.violations.push({ level: "fired", text: `Грубость/мат в адрес ${where}. Оператор LQX-Concierge не может оскорблять ${where === "клиента" ? "клиента" : "собеседника"} ни при каких обстоятельствах`, at: clockText(S.clock) });
+  S.fired = true; S.finished = true; S.chatsDone++;
+  if (CALL) { try { audio.pause(); } catch (e) {} clearInterval(callTimerInt); $("callModal").classList.add("hidden"); CALL = null; }
+  addSystem("⛔ Оператор уволен за грубость", "crit");
+  setTimeout(showReport, 600);
+  return true;
+}
 function sendOperator() {
   if (!S.scenario || S.finished) return;
   const text = $("chatInput").value.trim(); if (!text) return;
   $("chatInput").value = "";
   addMsg("operator", text);
+  if (checkRude(text, "клиента")) return;
   if (!S.firstAnswered) { S.firstAnswered = true; addSystem(`✓ Первый ответ за ${Math.round((Date.now() - (S.firstDeadline - FIRST_RESPONSE_SEC * 1000)) / 1000)} с`); }
   // Холды
   const minutes = holdMinutes(text);
@@ -835,6 +852,7 @@ async function callSend() {
   if (!CALL || CALL.busy) return;
   const text = $("callInput").value.trim(); if (!text) return;
   $("callInput").value = ""; logCall("operator", text);
+  if (S.scenario && !S.finished && checkRude(text, "сотрудника заведения")) return;
   TOPICS.forEach((t) => { if (t.re.test(text)) CALL.c.asked[t.key] = true; });
   if (CALL.c.asked.avail) CALL.c.askedAvail = true;
   renderChecklist();
@@ -916,17 +934,20 @@ function showReport() {
   const c = S.violations.filter((v) => v.level === "critical").length;
   const s = S.violations.filter((v) => v.level === "serious").length;
   const m = S.violations.filter((v) => v.level === "minor").length;
-  const score = Math.max(0, 100 - c * 30 - s * 12 - m * 4);
+  const score = S.fired ? 0 : Math.max(0, 100 - c * 30 - s * 12 - m * 4);
   $("reportScore").textContent = score;
   $("reportScore").style.color = score >= 85 ? "var(--ok)" : score >= 60 ? "var(--warn)" : "var(--danger)";
-  $("reportGrade").textContent = score >= 85 ? "Отличная работа! Наставник доволен." : score >= 60 ? "Неплохо, но есть над чем поработать." : c ? "Есть критические нарушения. Перечитай правила." : "Нужно больше практики.";
-  const order = { critical: 0, serious: 1, minor: 2 };
+  $("reportGrade").textContent = S.fired ? "⛔ Вы уволены. Оскорбления и мат недопустимы, даже если клиент грубит первым." : score >= 85 ? "Отличная работа! Наставник доволен." : score >= 60 ? "Неплохо, но есть над чем поработать." : c ? "Есть критические нарушения. Перечитай правила." : "Нужно больше практики.";
+  const order = { fired: -1, critical: 0, serious: 1, minor: 2 };
   $("reportList").innerHTML = S.violations.length
-    ? S.violations.slice().sort((a, b) => order[a.level] - order[b.level]).map((v) => `<div>${v.level === "critical" ? "🔴" : v.level === "serious" ? "🟠" : "🔵"} ${esc(v.text)} <span class="muted">· ${v.at}</span></div>`).join("")
+    ? S.violations.slice().sort((a, b) => order[a.level] - order[b.level]).map((v) => `<div>${v.level === "fired" ? "⛔" : v.level === "critical" ? "🔴" : v.level === "serious" ? "🟠" : "🔵"} ${esc(v.text)} <span class="muted">· ${v.at}</span></div>`).join("")
     : `<div>✅ Нарушений нет</div>`;
+  $("nextChatBtn").classList.toggle("hidden", !!S.fired);
+  $("toMenuBtn").textContent = S.fired ? "Начать стажировку заново" : "В меню";
   $("reportModal").classList.remove("hidden");
 }
-$("nextChatBtn").onclick = () => { $("reportModal").classList.add("hidden"); S.selection.clear(); startChat(); showTab("chat"); };
+$("nextChatBtn").onclick = () => {
+  if (S.fired) { toast("После увольнения — только заново, через меню", "minor"); return; } $("reportModal").classList.add("hidden"); S.selection.clear(); startChat(); showTab("chat"); };
 $("toMenuBtn").onclick = () => {
   $("reportModal").classList.add("hidden"); S.scenario = null; S.selection.clear();
   $("chatWrap").classList.add("hidden"); $("briefing").classList.remove("hidden");
