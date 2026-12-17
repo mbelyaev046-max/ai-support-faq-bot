@@ -340,7 +340,10 @@ function asText(v) {
 
 // Запрос к нейросети: основная модель, при сбое запасная
 async function runModels(env, messages, options = {}) {
-  for (const model of [MODEL, FALLBACK_MODEL]) {
+  const { fast, ...opts } = options;
+  options = opts;
+  // для игры важна скорость: сначала быстрая модель
+  for (const model of fast ? [FALLBACK_MODEL, MODEL] : [MODEL, FALLBACK_MODEL]) {
     try {
       const out = await env.AI.run(model, { messages, max_tokens: 1500, temperature: 0.5, ...options });
       const raw = extractText(out);

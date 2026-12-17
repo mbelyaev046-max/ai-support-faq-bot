@@ -67,7 +67,7 @@ ${brief}
   ];
   if (event) messages.push({ role: "user", content: `[Ситуация в игре, оператор этого не видит: ${event}. Напиши свою следующую реплику клиенту.]` });
   if (messages[messages.length - 1].role !== "user") messages.push({ role: "user", content: "[Напиши свою следующую реплику.]" });
-  const text = await ai.runModels(env, messages, { max_tokens: 300, temperature: 0.9 });
+  const text = await ai.runModels(env, messages, { max_tokens: 200, temperature: 0.9, fast: true });
   return stripQuotes(text);
 }
 
@@ -102,7 +102,7 @@ ${facts}
     ...cleanHistory(body.history, { staff: "assistant", operator: "user" }),
   ];
   if (messages[messages.length - 1].role !== "user") messages.push({ role: "user", content: "Алло?" });
-  const text = await ai.runModels(env, messages, { max_tokens: 200, temperature: 0.6 });
+  const text = await ai.runModels(env, messages, { max_tokens: 160, temperature: 0.6, fast: true });
   return stripQuotes(text);
 }
 

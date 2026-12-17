@@ -425,6 +425,8 @@ function firstMessage(sc) {
   const closers = ["И побыстрее, я не собираюсь ждать полдня.", "Жду. Надеюсь, в этот раз без косяков.", "Время пошло.", "Только давайте без ваших обычных тормозов."];
   return `${pick(openers)} ${where}Нужен ${typeWord(sc.type, 0)} в ${sc.city === "Москва" ? "Москве" : sc.city === "Санкт-Петербург" ? "Питере" : sc.city === "Казань" ? "Казани" : sc.city === "Екатеринбург" ? "Екатеринбурге" : sc.city === "Магнитогорск" ? "Магнитогорске" : "городе " + sc.city}${dist}${km}. ${cap(sc.day)} в ${sc.time}, нас будет ${sc.guests}. Средний чек до ${fmt(sc.budget)} ₽.${extra} Скиньте ${sc.count} варианта, я выберу, а вы забронируете. ${pick(closers)}`;
 }
+// запрос не ждёт дольше заданного времени, иначе клиент «зависает» в печатает…
+function timeoutSignal(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmt = (n) => Number(n).toLocaleString("ru-RU");
 
@@ -601,11 +603,11 @@ async function clientSay(event = "") {
   S.clientBusy = true; $("typing").textContent = `${S.scenario.persona.split(",")[0]} печатает…`;
   let text = "";
   try {
-    const r = await fetch("/api/client", { method: "POST", headers: { "content-type": "application/json" },
+    const r = await fetch("/api/client", { method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSignal(12000),
       body: JSON.stringify({ brief: briefText(S.scenario), persona: S.scenario.persona, temper: S.scenario.temper, history: S.chat.filter((m) => m.from !== "system").slice(-14), event }) });
     if (r.ok) text = (await r.json()).text || "";
   } catch (e) {}
-  await new Promise((res) => setTimeout(res, 600 + Math.random() * 900));
+  await new Promise((res) => setTimeout(res, 300 + Math.random() * 500));
   if (!text) text = pick(FALLBACK_LINES[S.scenario.temper] || FALLBACK_LINES.aggressive);
   S.clientBusy = false; $("typing").textContent = "";
   if (S.finished) return;
@@ -830,7 +832,7 @@ async function speak(text) {
   const av = $("callAvatar"); av.classList.add("talking");
   let played = false;
   try {
-    const r = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" },
+    const r = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSignal(15000),
       body: JSON.stringify({ text, voiceId: CALL && CALL.voiceId, initData: tg ? tg.initData : "" }) });
     if (r.ok) {
       if (CALL) CALL.voiceId = r.headers.get("x-voice-id") || CALL.voiceId;
@@ -863,7 +865,7 @@ async function callSend() {
   CALL.busy = true; $("callStatus").textContent = `${CALL.staff} отвечает…`;
   let reply = "";
   try {
-    const r = await fetch("/api/staff", { method: "POST", headers: { "content-type": "application/json" },
+    const r = await fetch("/api/staff", { method: "POST", headers: { "content-type": "application/json" }, signal: timeoutSignal(12000),
       body: JSON.stringify({ venue: CALL.v, facts: CALL.c.facts, staffName: CALL.staff, history: CALL.c.log.slice(-14) }) });
     if (r.ok) reply = (await r.json()).text || "";
   } catch (e) {}
