@@ -68,7 +68,7 @@ ${brief}
     { role: "system", content: system },
     ...cleanHistory(body.history, { client: "assistant", operator: "user" }),
   ];
-  if (event) messages.push({ role: "user", content: `[Ситуация в игре, оператор этого не видит: ${event}. Напиши свою следующую реплику клиенту.]` });
+  if (event) messages.push({ role: "user", content: `[Ситуация в игре, оператор этого не видит: ${event}. Напиши свою следующую реплику оператору.]` });
   if (messages[messages.length - 1].role !== "user") messages.push({ role: "user", content: "[Напиши свою следующую реплику.]" });
   const text = await ai.runModels(env, messages, { max_tokens: 150, temperature: 1.0, fast: true });
   return stripQuotes(text);
