@@ -547,11 +547,11 @@ function holdMinutes(text) {
 const RE_RUDE = /(?<![а-яё])(на|по|от|за|вы|у|до|пере|при|рас|раз|съ|отъ|подъ|въ|о)?(ху[йеёияю]|пизд|еб[ауеилнт]|ёб|бля|сук[аиу](?![а-яё]{2})|мудак|мудил|пид[оа]?р|залуп|отсос|соси(?!с)|сосать|гандон|долбо|дебил|идиот|кретин|тупиц|тупая|тупой|урод|шлюх|заткни|говн|дерьм|чмо|лох(?![а-яё]))/i;
 function checkRude(text, where) {
   if (!RE_RUDE.test(text.toLowerCase())) return false;
-  S.violations.push({ level: "fired", text: `Грубость/мат в адрес ${where}. Оператор LQX-Concierge не может оскорблять ${where === "клиента" ? "клиента" : "собеседника"} ни при каких обстоятельствах`, at: clockText(S.clock) });
-  S.fired = true; S.finished = true; S.chatsDone++;
-  if (CALL) { try { audio.pause(); } catch (e) {} clearInterval(callTimerInt); $("callModal").classList.add("hidden"); CALL = null; }
-  addSystem("⛔ Оператор уволен за грубость", "crit");
-  setTimeout(showReport, 600);
+  // Чат не прерываем: нарушение молча записывается, при завершении чата — 0 баллов и увольнение
+  const t = `Грубость/мат в адрес ${where}: «${text.slice(0, 60)}${text.length > 60 ? "…" : ""}»`;
+  if (!S.violations.some((v) => v.text === t)) S.violations.push({ level: "fired", text: t, at: clockText(S.clock) });
+  S.fired = true;
+  updateHeader();
   return true;
 }
 function sendOperator() {
@@ -559,7 +559,7 @@ function sendOperator() {
   const text = $("chatInput").value.trim(); if (!text) return;
   $("chatInput").value = "";
   addMsg("operator", text);
-  if (checkRude(text, "клиента")) return;
+  if (checkRude(text, "клиента")) S.pendingEvent = [S.pendingEvent, "Оператор тебе нахамил или выматерился. Отреагируй в своём характере."].filter(Boolean).join(" ");
   if (!S.firstAnswered) { S.firstAnswered = true; addSystem(`✓ Первый ответ за ${Math.round((Date.now() - (S.firstDeadline - FIRST_RESPONSE_SEC * 1000)) / 1000)} с`); }
   // Холды
   const minutes = holdMinutes(text);
@@ -856,7 +856,7 @@ async function callSend() {
   if (!CALL || CALL.busy) return;
   const text = $("callInput").value.trim(); if (!text) return;
   $("callInput").value = ""; logCall("operator", text);
-  if (S.scenario && !S.finished && checkRude(text, "сотрудника заведения")) return;
+  if (S.scenario && !S.finished) checkRude(text, "сотрудника заведения");
   TOPICS.forEach((t) => { if (t.re.test(text)) CALL.c.asked[t.key] = true; });
   if (CALL.c.asked.avail) CALL.c.askedAvail = true;
   renderChecklist();
@@ -946,12 +946,10 @@ function showReport() {
   $("reportList").innerHTML = S.violations.length
     ? S.violations.slice().sort((a, b) => order[a.level] - order[b.level]).map((v) => `<div>${v.level === "fired" ? "⛔" : v.level === "critical" ? "🔴" : v.level === "serious" ? "🟠" : "🔵"} ${esc(v.text)} <span class="muted">· ${v.at}</span></div>`).join("")
     : `<div>✅ Нарушений нет</div>`;
-  $("nextChatBtn").classList.toggle("hidden", !!S.fired);
-  $("toMenuBtn").textContent = S.fired ? "Начать стажировку заново" : "В меню";
   $("reportModal").classList.remove("hidden");
 }
 $("nextChatBtn").onclick = () => {
-  if (S.fired) { toast("После увольнения — только заново, через меню", "minor"); return; } $("reportModal").classList.add("hidden"); S.selection.clear(); startChat(); showTab("chat"); };
+  $("reportModal").classList.add("hidden"); S.selection.clear(); startChat(); showTab("chat"); };
 $("toMenuBtn").onclick = () => {
   $("reportModal").classList.add("hidden"); S.scenario = null; S.selection.clear();
   $("chatWrap").classList.add("hidden"); $("briefing").classList.remove("hidden");
