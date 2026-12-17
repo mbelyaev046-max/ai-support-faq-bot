@@ -392,7 +392,8 @@ function newScenario() {
     const pool = CATALOG.filter((v) => v.region === region && v.type !== "Кафе");
     const target = pick(pool);
     const sc = { region, city: target.city, type: target.type, guests: rint(2, 8), day: pick(["сегодня", "завтра", "завтра", "послезавтра"]),
-      time: `${rint(12, 21)}:${pick(["00", "30"])}`, persona: pick(PERSONAS), count: 3 };
+      time: `${rint(12, 21)}:${pick(["00", "30"])}`, persona: pick(PERSONAS), count: 3,
+      temper: pick(["aggressive", "aggressive", "troll", "calm"]) };
     sc.budget = Math.ceil((target.avg + 500) / 1000) * 1000;
     if (Math.random() < 0.55) sc.district = target.district;
     if (Math.random() < 0.5) sc.maxKm = Math.max(1, Math.ceil(target.km));
@@ -502,7 +503,7 @@ function startChat() {
     firstAnswered: false, finished: false, fired: false, bookingReported: false, clientChoice: null });
   $("chatList").innerHTML = "";
   $("briefing").classList.add("hidden"); $("chatWrap").classList.remove("hidden");
-  addSystem(`Чат №${S.chatsDone + 1} · ${clockText(S.clock)}`);
+  addSystem(`Чат №${S.chatsDone + 1} · ${clockText(S.clock)} · клиент: ${{ aggressive: "😡 агрессивный", troll: "😏 тролль", calm: "🙂 сдержанный" }[S.scenario.temper]}`);
   setTimeout(() => {
     addMsg("client", firstMessage(S.scenario));
     S.firstDeadline = Date.now() + FIRST_RESPONSE_SEC * 1000;
@@ -590,19 +591,22 @@ function sendOperator() {
   clientSay(event);
 }
 
-const FALLBACK_LINES = ["Ну и где результат? Я за что вам такие деньги плачу?", "Вы там уснули, что ли? Сколько можно ждать, блин!",
-  "Охренеть сервис. Я жду, а вы молчите.", "Мне некогда с вами возиться, давайте быстрее.", "Ну? Я жду. Работайте."];
+const FALLBACK_LINES = {
+  aggressive: ["Ты чо, еблан? Я за что вам такие деньги плачу?", "Вы там уснули, что ли, блять? Сколько можно ждать!", "Охренеть сервис. Я жду, а ты молчишь, чмо.", "Я тебя щас уволю нахер, работай давай!"],
+  troll: ["Ахахах, братан, ты серьёзно? Давай-ка нормально.", "Ну ты и рофлер. Я жду результат, а не стендап.", "Угараю с вас. Работаем, работаем!"],
+  calm: ["Я жду ответа. Давайте, пожалуйста, быстрее.", "Хорошо. Жду варианты.", "Устраивает. Что дальше?"],
+};
 async function clientSay(event = "") {
   if (S.clientBusy) { S.pendingEvent = [S.pendingEvent, event].filter(Boolean).join(" "); return; }
   S.clientBusy = true; $("typing").textContent = `${S.scenario.persona.split(",")[0]} печатает…`;
   let text = "";
   try {
     const r = await fetch("/api/client", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ brief: briefText(S.scenario), persona: S.scenario.persona, history: S.chat.filter((m) => m.from !== "system").slice(-14), event }) });
+      body: JSON.stringify({ brief: briefText(S.scenario), persona: S.scenario.persona, temper: S.scenario.temper, history: S.chat.filter((m) => m.from !== "system").slice(-14), event }) });
     if (r.ok) text = (await r.json()).text || "";
   } catch (e) {}
   await new Promise((res) => setTimeout(res, 600 + Math.random() * 900));
-  if (!text) text = pick(FALLBACK_LINES);
+  if (!text) text = pick(FALLBACK_LINES[S.scenario.temper] || FALLBACK_LINES.aggressive);
   S.clientBusy = false; $("typing").textContent = "";
   if (S.finished) return;
   addMsg("client", text);
