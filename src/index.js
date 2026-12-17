@@ -1,9 +1,13 @@
 // Персональный ИИ-ассистент в Telegram на Cloudflare Workers.
 // Работает по сценарию поддержки: приветствие → уточнение → холд → готовый ответ.
 // Помнит контекст диалога (Durable Object), не грубит, не выдумывает лишнего.
+// По адресу /game раздаёт веб-игру «Симулятор оператора LQX-Concierge» (открывается кнопкой меню в боте).
+
+import GAME_HTML from "./game.html";
+import { handleGameApi } from "./game-api.js";
 
 // ===================== НАСТРОЙКИ БОТА =====================
-const BOT_NAME = "AI Agency";
+const BOT_NAME = "LQX-Concierge";
 
 const GREETING = `Здравствуйте! В чате Ваш персональный бот-помощник.
 
@@ -33,6 +37,20 @@ const FAQ = `
 - Закрытие после подборки: «Пожалуйста, дайте знать, если вам понравится какой-то из вариантов. Помогу с бронированием или продолжу поиски».
 - Закрытие после бронирования: «Пожалуйста, дайте знать, если потребуется внести корректировку в бронирование. Буду рад вам помочь».
 `;
+
+// Пасхалка: очень редкий «отказ уставшего оператора» (0.005 = 1 раз на 200 сообщений; 0 — выключить)
+const RARE_REFUSAL_CHANCE = 0.005;
+const RARE_REFUSAL = `Очень вас понимаю, как клиент клиента и очень хотел бы вам помочь, но, к сожалению, я работаю за зарплату ниже МРОТа, а требования, будто я миллионы получаю.
+
+Завидую вам, вы наверное работаете в известной компании, где вас не обделяют в заработной плате, а у меня семья, трое детей, скоро Мишу к школе готовить, учебники покупать, так ещё и в добавок долги по ипотеке и кредиту, еле свожу концы с концами.
+
+Извините, пожалуйста, что всё это вывалил на вас. Мне даже как-то спокойнее на душе стало, будто огромный камень с моих плеч упал. А знаете что?! Вот я с вами пообщался и у меня появилась мотивация расти дальше, давно хотел уволиться, но разные мысли меня останавливали. Прямо сейчас подпишу заявление об увольнении, устал я уже заниматься всем этим.
+
+Спасибо вам большое, и извините, чат я закрываю, напишите следом что-нибудь, вам ответит другой оператор и продолжит решение вашей ситуации.
+Желаю вам хорошего дня и отличнейшего настроения`;
+const NEW_OPERATOR_INTRO = "Здравствуйте! Меня зовут Алексей, я подключился вместо коллеги и продолжу работу по вашему запросу.";
+
+const DELAY_HOLD_MESSAGE = "Простите, пожалуйста, за задержку. Уже заканчиваю работу по вашему запросу, вернусь к вам с результатом в течение 5 минут.";
 
 const DELAY_MESSAGE = "Простите, пожалуйста, за задержку. Возникли технические сложности, уже разбираюсь. Напишите, пожалуйста, запрос ещё раз через минуту.";
 // ==========================================================
@@ -77,26 +95,59 @@ ${FAQ}
 const RESULT_PROMPT = `Ниже результаты поиска в интернете по задаче клиента. Подготовь готовый ответ по шаблону «Готовый ответ» и с подходящим закрытием.
 Правила:
 - Используй только факты, цены и ссылки из результатов поиска. Ничего не выдумывай.
+- Каждый вариант — это конкретный товар, место или объявление из результатов, а не обобщённая «сборка» или «вариант конфигурации».
+- Цену указывай точную, как в результатах (например «189 990 ₽»). Никаких диапазонов «от и до». Если цены в результатах нет, напиши «цена по ссылке».
+- Ссылка обязательна у каждого варианта, строго в формате [название варианта](ссылка из результатов), например [Игровой ПК RTX 4070 Super](https://...).
+- Варианты, которые не подходят под требования клиента (бюджет, город, характеристики), не включай.
 - Если клиент просил определённое количество вариантов, дай именно столько (если в результатах хватает данных; если нет, честно скажи, сколько удалось найти).
 - Каждый вариант оформи с новой строки: номер, название, ключевые характеристики, цена (если есть в результатах) и ссылка в формате [текст](ссылка).
 - Пиши обычным текстом, без JSON и без markdown-таблиц.
 - Структура: короткое вступление, пустая строка, варианты отдельными блоками через пустую строку (номер и **название** в первой строке, ниже характеристики и цена, затем ссылка), пустая строка, закрытие.`;
 
+// Находим секреты, как бы их ни назвали (TELEGRAM_TOKEN, Telegram-Token, TAVILY_API_KEY, Tavily-Key и т.п.)
+function normalizeEnv(env) {
+  const find = (re) => {
+    const key = Object.keys(env).find((k) => re.test(k) && typeof env[k] === "string" && env[k].trim());
+    return key ? env[key].trim() : "";
+  };
+  env.TELEGRAM_TOKEN = (env.TELEGRAM_TOKEN || find(/telegram|bot[-_]?token/i) || "").trim();
+  env.TAVILY_KEY = find(/tavily/i);
+  env.ELEVENLABS_KEY = find(/eleven/i);
+  env.OPERATOR_CHAT_ID = String(env.OPERATOR_CHAT_ID || find(/operator/i) || "").trim();
+  return env;
+}
+
 export default {
   async fetch(request, env, ctx) {
-    // Поддерживаем оба варианта имени секрета: TELEGRAM_TOKEN и Telegram-Token
-    env.TELEGRAM_TOKEN = (env.TELEGRAM_TOKEN || env["Telegram-Token"] || "").trim();
+    normalizeEnv(env);
     const url = new URL(request.url);
     const secret = await webhookSecret(env.TELEGRAM_TOKEN);
 
     // Разовая настройка: открой в браузере https://<адрес-воркера>/setup
     if (url.pathname === "/setup") {
-      const res = await tg(env, "setWebhook", {
+      const webhook = await tg(env, "setWebhook", {
         url: `${url.origin}/webhook`,
         secret_token: secret,
         allowed_updates: ["message"],
       });
-      return json(res);
+      const menu = await tg(env, "setChatMenuButton", {
+        menu_button: { type: "web_app", text: "🎮 Игра", web_app: { url: `${url.origin}/game` } },
+      });
+      const commands = await tg(env, "setMyCommands", {
+        commands: [
+          { command: "start", description: "Начать диалог заново" },
+          { command: "game", description: "Симулятор оператора LQX-Concierge" },
+        ],
+      });
+      return json({ ok: webhook.ok && menu.ok, webhook, menu, commands });
+    }
+
+    // Веб-игра (Telegram Mini App)
+    if (url.pathname === "/game" || url.pathname === "/game/") {
+      return new Response(GAME_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (url.pathname.startsWith("/api/")) {
+      return handleGameApi(request, env, url, { runModels, extractText });
     }
 
     if (url.pathname === "/webhook" && request.method === "POST") {
@@ -104,58 +155,80 @@ export default {
         return new Response("forbidden", { status: 403 });
       }
       const update = await request.json();
-      // Обрабатываем сразу (без фоновой задачи, у которой лимит 30 секунд — поиск может идти дольше).
-      // Если Telegram пришлёт то же обновление повторно, пропустим его.
       const chatId = update.message?.chat?.id;
-      if (chatId && update.update_id != null && (await memory(env, chatId, "seen", update.update_id)).seen) return new Response("ok");
-      try {
-        await handleUpdate(update, env);
-      } catch (e) {
-        console.log("error", e.stack || e);
-        if (chatId) await send(env, chatId, DELAY_MESSAGE).catch(() => {});
+      if (!chatId) return new Response("ok");
+      if (!env.MEMORY) {
+        // запасной вариант без хранилища: обрабатываем сразу
+        await handleUpdate(update, env, noMemory()).catch((e) => console.log("error", e.stack || e));
+        return new Response("ok");
       }
+      // Кладём сообщение в очередь чата и сразу отвечаем Telegram.
+      // Обработка идёт в фоне через будильник Durable Object (до 15 минут, поиск не обрывается).
+      const stub = env.MEMORY.get(env.MEMORY.idFromName(String(chatId)));
+      await stub.fetch("https://memory/enqueue", { method: "POST", body: JSON.stringify(update) });
       return new Response("ok");
     }
 
-    return new Response("Бот работает. Для настройки открой /setup");
+    return new Response("Бот работает. Для настройки открой /setup, игра: /game");
   },
 };
 
-// Память диалога: отдельное хранилище на каждый чат
+// Память диалога и очередь сообщений: отдельное хранилище на каждый чат
 export class ChatMemory {
-  constructor(state) {
+  constructor(state, env) {
     this.storage = state.storage;
+    this.env = env;
   }
+
   async fetch(request) {
-    const { op, items } = await request.json();
-    if (op === "seen") {
-      const ids = (await this.storage.get("seen")) || [];
-      if (ids.includes(items)) return json({ seen: true });
-      await this.storage.put("seen", ids.concat(items).slice(-50));
-      return json({ seen: false });
+    const update = await request.json();
+    const seen = (await this.storage.get("seen")) || [];
+    if (update.update_id != null && seen.includes(update.update_id)) return new Response("dup");
+    await this.storage.put("seen", seen.concat(update.update_id).slice(-50));
+    const queue = (await this.storage.get("queue")) || [];
+    queue.push(update);
+    await this.storage.put("queue", queue);
+    if (!(await this.storage.getAlarm())) await this.storage.setAlarm(Date.now());
+    return new Response("queued");
+  }
+
+  async alarm() {
+    const env = normalizeEnv(this.env);
+    const mem = {
+      get: async () => (await this.storage.get("history")) || [],
+      add: async (items) => {
+        const history = ((await this.storage.get("history")) || []).concat(items).slice(-HISTORY_LIMIT);
+        await this.storage.put("history", history);
+      },
+      reset: async () => this.storage.delete(["history", "flags"]),
+      getFlag: async (name) => ((await this.storage.get("flags")) || {})[name],
+      setFlag: async (name, value) => {
+        const flags = (await this.storage.get("flags")) || {};
+        flags[name] = value;
+        await this.storage.put("flags", flags);
+      },
+    };
+    for (let i = 0; i < 20; i++) {
+      const queue = (await this.storage.get("queue")) || [];
+      if (!queue.length) break;
+      const update = queue.shift();
+      await this.storage.put("queue", queue);
+      try {
+        await handleUpdate(update, env, mem);
+      } catch (e) {
+        console.log("error", e.stack || e);
+        const chatId = update.message?.chat?.id;
+        if (chatId) await send(env, chatId, DELAY_MESSAGE).catch(() => {});
+      }
     }
-    if (op === "get") return json((await this.storage.get("history")) || []);
-    if (op === "reset") {
-      await this.storage.delete("history");
-      return json([]);
-    }
-    if (op === "add") {
-      const history = ((await this.storage.get("history")) || []).concat(items).slice(-HISTORY_LIMIT);
-      await this.storage.put("history", history);
-      return json(history);
-    }
-    return json({ error: "unknown op" });
   }
 }
 
-async function memory(env, chatId, op, items) {
-  if (!env.MEMORY) return op === "seen" ? { seen: false } : [];
-  const stub = env.MEMORY.get(env.MEMORY.idFromName(String(chatId)));
-  const r = await stub.fetch("https://memory/", { method: "POST", body: JSON.stringify({ op, items }) });
-  return r.json();
+function noMemory() {
+  return { get: async () => [], add: async () => {}, reset: async () => {}, getFlag: async () => undefined, setFlag: async () => {} };
 }
 
-async function handleUpdate(update, env) {
+async function handleUpdate(update, env, mem) {
   const msg = update.message;
   if (!msg || !msg.text) return;
   const chatId = msg.chat.id;
@@ -173,8 +246,14 @@ async function handleUpdate(update, env) {
   }
 
   if (text === "/start" || text === "/reset") {
-    await memory(env, chatId, "reset");
+    await mem.reset();
     return send(env, chatId, GREETING);
+  }
+  if (text === "/game") {
+    return tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: "🎮 Симулятор оператора LQX-Concierge: стажировочный день. Нажмите кнопку «🎮 Игра» в меню рядом с полем ввода.",
+    });
   }
   if (text === "/id") {
     return send(env, chatId, `Ваш chat id: ${chatId}`);
@@ -187,47 +266,60 @@ async function handleUpdate(update, env) {
   }
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
-  const history = await memory(env, chatId, "get");
-  await memory(env, chatId, "add", [{ role: "user", content: text }]); // сохраняем вопрос сразу, даже если ответ не получится
-  const result = await askAI(env, history, text);
+  const stored = await mem.get();
+  const history = stored.map((m) => ({ role: m.role, content: m.content }));
+  const lastAssistant = [...stored].reverse().find((m) => m.role === "assistant");
+  await mem.add([{ role: "user", content: text }]); // сохраняем вопрос сразу, даже если ответ не получится
 
+  // Пасхалка «уставший оператор»
+  if (await mem.getFlag("newOperator")) {
+    await mem.setFlag("newOperator", false);
+    await send(env, chatId, NEW_OPERATOR_INTRO);
+  } else if (Math.random() < RARE_REFUSAL_CHANCE && stored.length >= 2) {
+    await mem.setFlag("newOperator", true);
+    await mem.add([{ role: "assistant", content: RARE_REFUSAL }]);
+    return send(env, chatId, RARE_REFUSAL);
+  }
+
+  const result = await askAI(env, history, text);
   if (!result) {
     return send(env, chatId, DELAY_MESSAGE);
   }
 
+  if (result.search || result.hold) result.type = "task";
   if (result.type === "task" && result.hold) {
-    await send(env, chatId, result.hold);
+    // Если прошлый холд ещё не закрыт результатом, не даём новый, а извиняемся за задержку
+    const hold = lastAssistant?.pending ? DELAY_HOLD_MESSAGE : result.hold;
+    await send(env, chatId, hold);
+    await mem.add([{ role: "assistant", content: hold, pending: true }]);
     await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
   }
 
-  const tavilyKey = env.TAVILY_API_KEY || env["Tavily-Key"] || env["TAVILY_KEY"] || env["Tavily-API-Key"];
   if (result.search) {
     // Ищем в интернете и составляем ответ по найденному
-    const found = tavilyKey ? await webSearch(tavilyKey, result.search, result.site) : "";
+    const found = env.TAVILY_KEY ? await webSearch(env.TAVILY_KEY, result.search, result.site) : null;
     await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
-    const final = await composeFromSearch(
-      env,
-      history,
-      text,
-      found || "Поиск в интернете сейчас недоступен. Составь ответ по общеизвестным сведениям, без ссылок, цены укажи как ориентировочные и предупреди об этом клиента."
-    );
-    result.reply = final || DELAY_MESSAGE;
+    if (!env.TAVILY_KEY) {
+      result.reply = "Простите, пожалуйста, поиск в интернете сейчас недоступен, поэтому не могу дать актуальные варианты с ценами и ссылками. Попробуйте, пожалуйста, чуть позже.";
+    } else if (!found.text) {
+      result.reply = "Простите, пожалуйста, по вашему запросу не удалось найти актуальных предложений. Могу поискать на других площадках или с немного другими параметрами, подскажите, как вам удобнее?";
+    } else {
+      const final = await composeFromSearch(env, history, text, found.note ? `${found.note}\n\n${found.text}` : found.text);
+      result.reply = final || DELAY_MESSAGE;
+    }
   } else if (result.type === "task" && result.hold) {
     await sleep(3000); // небольшая пауза, как будто ассистент работает над задачей
   }
   if (result.photo) {
     // Клиент попросил фото: ищем картинки и отправляем
-    const sentPhotos = tavilyKey ? await sendPhotos(env, chatId, tavilyKey, result.photo) : 0;
+    const sentPhotos = env.TAVILY_KEY ? await sendPhotos(env, chatId, env.TAVILY_KEY, result.photo) : 0;
     if (!sentPhotos) {
       result.reply = "К сожалению, сейчас не получилось найти подходящее фото. Могу попробовать ещё раз или подробно описать, как это выглядит.";
     }
   }
   if (!result.reply) result.reply = DELAY_MESSAGE;
   await send(env, chatId, result.reply);
-
-  await memory(env, chatId, "add", [
-    { role: "assistant", content: [result.hold, result.reply].filter(Boolean).join("\n\n") },
-  ]);
+  await mem.add([{ role: "assistant", content: result.reply }]);
 }
 
 // Достаём текст из ответа Workers AI (бывает строкой, объектом или в формате choices)
@@ -246,20 +338,24 @@ function asText(v) {
   return String(v);
 }
 
-async function askAI(env, history, text) {
-  const messages = [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: text }];
+// Запрос к нейросети: основная модель, при сбое запасная
+async function runModels(env, messages, options = {}) {
   for (const model of [MODEL, FALLBACK_MODEL]) {
     try {
-      const out = await env.AI.run(model, { messages, max_tokens: 1500, temperature: 0.5 });
+      const out = await env.AI.run(model, { messages, max_tokens: 1500, temperature: 0.5, ...options });
       const raw = extractText(out);
-      const parsed = parseAnswer(raw);
-      if (parsed) return parsed;
+      if (raw) return raw;
       console.log("empty answer from", model, JSON.stringify(out).slice(0, 500));
     } catch (e) {
       console.log("AI error", model, e.stack || e);
     }
   }
-  return null;
+  return "";
+}
+
+async function askAI(env, history, text) {
+  const raw = await runModels(env, [{ role: "system", content: SYSTEM_PROMPT }, ...history, { role: "user", content: text }]);
+  return parseAnswer(raw);
 }
 
 // Достаём JSON из ответа модели; если модель ответила обычным текстом, используем его как есть
@@ -280,8 +376,28 @@ function parseAnswer(raw) {
   return { type: "answer", hold: "", search: "", site: "", reply: raw.replace(/^```\w*|```$/g, "").trim() };
 }
 
-// Поиск в интернете через Tavily (бесплатно ~1000 запросов в месяц)
+// Поиск в интернете через Tavily (бесплатно ~1000 запросов в месяц).
+// Если на нужном сайте (например, Авито) нашлось мало результатов, добираем из других источников.
 async function webSearch(apiKey, query, site) {
+  const domain = site ? site.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : "";
+  let results = await tavily(apiKey, query, domain);
+  let note = "";
+  if (domain && results.length < 3) {
+    const extra = await tavily(apiKey, query, "");
+    if (extra.length) {
+      note = `На сайте ${domain} нашлось мало подходящих результатов (${results.length}). Остальные варианты взяты с других сайтов — обязательно скажи об этом клиенту.`;
+      const seenUrls = new Set(results.map((x) => x.url));
+      results = results.concat(extra.filter((x) => !seenUrls.has(x.url)));
+    }
+  }
+  const text = results
+    .slice(0, 10)
+    .map((x, i) => `${i + 1}. ${x.title}\nСсылка: ${x.url}\n${String(x.content || "").slice(0, 700)}`)
+    .join("\n\n");
+  return { text, note };
+}
+
+async function tavily(apiKey, query, domain) {
   try {
     const r = await fetch("https://api.tavily.com/search", {
       method: "POST",
@@ -291,21 +407,15 @@ async function webSearch(apiKey, query, site) {
         search_depth: "basic",
         max_results: 8,
         country: "russia",
-        ...(site ? { include_domains: [site.replace(/^https?:\/\//, "").replace(/\/.*$/, "")] } : {}),
+        ...(domain ? { include_domains: [domain] } : {}),
       }),
     });
     const data = await r.json();
-    const results = data.results || [];
-    if (!results.length) {
-      console.log("search empty", JSON.stringify(data).slice(0, 300));
-      return "";
-    }
-    return results
-      .map((x, i) => `${i + 1}. ${x.title}\nСсылка: ${x.url}\n${String(x.content || "").slice(0, 700)}`)
-      .join("\n\n");
+    if (!data.results?.length) console.log("search empty", query, domain, JSON.stringify(data).slice(0, 300));
+    return data.results || [];
   } catch (e) {
     console.log("search error", e.stack || e);
-    return "";
+    return [];
   }
 }
 
@@ -342,23 +452,15 @@ async function composeFromSearch(env, history, text, found) {
     ...history,
     { role: "user", content: `${text}\n\nРезультаты поиска:\n${found}` },
   ];
-  for (const model of [MODEL, FALLBACK_MODEL]) {
+  let raw = await runModels(env, messages, { max_tokens: 2000, temperature: 0.3 });
+  // если модель всё же ответила JSON-ом, берём из него текст
+  if (raw.startsWith("{")) {
     try {
-      const out = await env.AI.run(model, { messages, max_tokens: 2000, temperature: 0.3 });
-      let raw = extractText(out);
-      // если модель всё же ответила JSON-ом, берём из него текст
-      if (raw.startsWith("{")) {
-        try {
-          const obj = JSON.parse(raw);
-          raw = asText(obj.reply ?? obj);
-        } catch (e) {}
-      }
-      if (raw) return raw;
-    } catch (e) {
-      console.log("AI error", model, e.stack || e);
-    }
+      const obj = JSON.parse(raw);
+      raw = asText(obj.reply ?? obj);
+    } catch (e) {}
   }
-  return "";
+  return raw;
 }
 
 async function escalate(env, msg) {
@@ -382,7 +484,7 @@ async function send(env, chatId, text) {
 function toHtml(text) {
   const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return esc(String(text))
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, t, u) => `<a href="${u.replace(/"/g, "&quot;")}">${t}</a>`)
+    .replace(/\[([^\]]+)\]\s*\(\s*<?(https?:\/\/[^\s)>]+)>?\s*\)/g, (m, t, u) => `<a href="${u.replace(/"/g, "&quot;")}">${t}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
 }
 

@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>LQX-Concierge: симулятор оператора</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0f1115);
+    --bg2: var(--tg-theme-secondary-bg-color, #181b22);
+    --card: #1f232c;
+    --text: var(--tg-theme-text-color, #eef0f4);
+    --hint: var(--tg-theme-hint-color, #8b93a3);
+    --accent: #c9a45c;
+    --accent2: var(--tg-theme-button-color, #3d7eff);
+    --danger: #ff5a5f;
+    --warn: #ffb340;
+    --ok: #3ccf7f;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--bg2); border: 1px solid #2c313c;
+    border-radius: 10px; padding: 9px 11px; width: 100%; outline: none; }
+  .hidden { display: none !important; }
+  .screen { position: fixed; inset: 0; display: flex; flex-direction: column; }
+
+  /* Меню */
+  #menu { align-items: center; justify-content: center; text-align: center; padding: 24px;
+    background: radial-gradient(circle at 50% 20%, #2a2416 0%, var(--bg) 60%); }
+  .logo { font-size: 44px; font-weight: 800; letter-spacing: 2px; color: var(--accent); }
+  .logo small { display: block; font-size: 14px; letter-spacing: 6px; color: var(--hint); font-weight: 600; margin-top: 4px; }
+  .subtitle { color: var(--hint); margin: 18px 0 34px; max-width: 320px; }
+  .btn { background: var(--accent2); color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 600; }
+  .btn.gold { background: linear-gradient(135deg, #d9b56b, #a9823b); color: #1a1406; }
+  .btn.big { font-size: 20px; padding: 16px 64px; border-radius: 16px; }
+  .btn.ghost { background: transparent; border: 1px solid #39404d; color: var(--text); }
+  .btn.small { padding: 7px 11px; font-size: 13px; border-radius: 10px; }
+  .btn.red { background: var(--danger); }
+  .btn:disabled { opacity: .4; }
+
+  /* Шапка игры */
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--bg2);
+    border-bottom: 1px solid #262a33; padding-top: max(10px, env(safe-area-inset-top)); }
+  header .title { font-weight: 700; color: var(--accent); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill { background: #262b35; border-radius: 999px; padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+  .pill.danger { background: #4a1f22; color: #ffb3b5; }
+  .pill.warn { background: #4a3a1a; color: #ffd391; }
+  .pill.ok { background: #18402b; color: #9ff0c3; }
+  main { flex: 1; overflow: hidden; position: relative; }
+  .tab { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  nav { display: flex; background: var(--bg2); border-top: 1px solid #262a33; padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; background: none; padding: 9px 0 8px; color: var(--hint); font-size: 12px; }
+  nav button b { display: block; font-size: 20px; }
+  nav button.active { color: var(--accent); }
+  .badge { background: var(--danger); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; margin-left: 3px; }
+
+  /* Брифинг */
+  .scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px; }
+  .brief { background: var(--card); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; }
+  .brief h2 { margin: 0 0 8px; font-size: 19px; color: var(--accent); }
+  .brief ol { padding-left: 20px; margin: 8px 0; }
+  .brief li { margin-bottom: 8px; }
+  .muted { color: var(--hint); font-size: 13px; }
+
+  /* Чат */
+  #chatList { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 84%; padding: 8px 11px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg .meta { display: block; font-size: 11px; color: var(--hint); margin-top: 3px; text-align: right; }
+  .msg.client { background: var(--card); align-self: flex-start; border-bottom-left-radius: 4px; }
+  .msg.client .who { color: var(--accent); font-weight: 600; font-size: 13px; display: block; margin-bottom: 2px; }
+  .msg.operator { background: #2b4f8f; align-self: flex-end; border-bottom-right-radius: 4px; }
+  .msg.system { align-self: center; background: transparent; color: var(--hint); font-size: 12.5px; text-align: center; max-width: 95%; }
+  .msg.system.crit { color: #ff8e92; }
+  .msg.system.serious { color: #ffc46b; }
+  .typing { color: var(--hint); font-size: 13px; padding: 0 14px 6px; min-height: 20px; }
+  .composer { display: flex; gap: 8px; padding: 8px; background: var(--bg2); border-top: 1px solid #262a33; align-items: flex-end; }
+  .composer textarea { resize: none; height: 42px; max-height: 120px; }
+  .iconbtn { width: 42px; height: 42px; border-radius: 50%; background: var(--accent2); color: #fff; font-size: 18px; flex: none; }
+  .iconbtn.gray { background: #2a2f3a; }
+  .chatbar { display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; background: var(--bg2); }
+  .chip { background: #262b35; border-radius: 999px; padding: 6px 11px; font-size: 13px; white-space: nowrap; color: var(--text); }
+  .chip.on { background: var(--accent); color: #1a1406; font-weight: 600; }
+
+  /* Подборщик */
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { background: var(--card); border-radius: var(--radius); padding: 16px 12px; text-align: left; min-height: 92px; }
+  .tile b { display: block; font-size: 26px; margin-bottom: 6px; }
+  .tile.wide { grid-column: 1 / -1; }
+  .crumbs { display: flex; align-items: center; gap: 8px; padding: 10px 14px 0; }
+  .crumbs .back { background: #262b35; border-radius: 10px; padding: 6px 10px; }
+  .filters { background: var(--card); border-radius: var(--radius); padding: 12px; margin-bottom: 12px; }
+  .frow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .frow label { font-size: 12px; color: var(--hint); display: block; margin-bottom: 3px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .venue { background: var(--card); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
+  .venue h3 { margin: 0; font-size: 17px; }
+  .venue .row { color: var(--hint); font-size: 13px; margin-top: 3px; }
+  .venue .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .venue .tags span { background: #2a2f3a; border-radius: 8px; padding: 2px 7px; font-size: 12px; }
+  .venue .actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .venue.picked { outline: 2px solid var(--accent); }
+  .status-call { font-size: 12.5px; margin-top: 6px; }
+  .tray { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #2a2416; border-top: 1px solid #4a3d22; }
+  .tray span { flex: 1; }
+
+  /* Модалки */
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; z-index: 20; }
+  .sheet { background: var(--bg2); width: 100%; max-height: 92%; border-radius: 18px 18px 0 0; display: flex; flex-direction: column;
+    padding-bottom: env(safe-area-inset-bottom); }
+  .sheet .head { padding: 14px 16px 8px; display: flex; align-items: center; gap: 10px; }
+  .sheet .head h3 { margin: 0; flex: 1; font-size: 17px; }
+  .call-top { text-align: center; padding: 6px 16px 10px; }
+  .avatar { width: 64px; height: 64px; border-radius: 50%; background: linear-gradient(135deg,#d9b56b,#7a5a22);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 30px; }
+  .avatar.talking { box-shadow: 0 0 0 6px rgba(201,164,92,.25); }
+  #callLog { flex: 1; overflow-y: auto; padding: 6px 14px; display: flex; flex-direction: column; gap: 7px; min-height: 160px; }
+  #callLog .msg.staff { background: var(--card); align-self: flex-start; }
+  .checklist { padding: 6px 14px 4px; font-size: 12.5px; color: var(--hint); }
+  .checklist span { display: inline-block; margin: 2px 8px 2px 0; }
+  .checklist span.done { color: var(--ok); }
+  .form { padding: 6px 16px 16px; display: grid; gap: 10px; }
+  .score { font-size: 46px; font-weight: 800; text-align: center; margin: 4px 0; }
+  .vlist { padding: 0 16px 10px; }
+  .vlist div { padding: 7px 0; border-bottom: 1px solid #262a33; font-size: 14px; }
+  .toast { position: fixed; left: 12px; right: 12px; top: 64px; background: #3a1d20; color: #ffd0d2; border-radius: 12px;
+    padding: 10px 12px; z-index: 30; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.4); transition: opacity .3s; }
+  .toast.serious { background: #3d3119; color: #ffe2a8; }
+  .toast.minor { background: #23303f; color: #cfe3ff; }
+  .toast.good { background: #173a28; color: #b8f5d3; }
+</style>
+</head>
+<body>
+
+<!-- ГЛАВНОЕ МЕНЮ -->
+<section id="menu" class="screen">
+  <div class="logo">LQX<small>CONCIERGE</small></div>
+  <div class="subtitle">Симулятор оператора поддержки премиального консьерж-сервиса. Твой первый стажировочный день.</div>
+  <button class="btn gold big" id="playBtn">Play</button>
+  <p class="muted" style="margin-top:28px">Совет: играй в Telegram, чтобы звонки озвучивались голосами</p>
+</section>
+
+<!-- ИГРА -->
+<section id="game" class="screen hidden">
+  <header>
+    <div class="title">LQX-Concierge</div>
+    <span class="pill" id="clockPill">🕐 10:00</span>
+    <span class="pill hidden" id="timerPill"></span>
+    <span class="pill" id="violPill">⚠ 0</span>
+  </header>
+  <main>
+    <!-- Вкладка: чат -->
+    <div class="tab" id="tab-chat">
+      <div class="scroll" id="briefing">
+        <div class="brief">
+          <h2>Добро пожаловать на стажировку!</h2>
+          <p>Сегодня твой стажировочный день в <b>LQX-Concierge</b>. Ты оператор консьерж-сервиса: клиенты пишут в чат, а ты помогаешь им с любыми вопросами — подбираешь рестораны, бронируешь столики, ищешь товары и услуги.</p>
+          <p>Клиенты у нас требовательные и не стесняются в выражениях. Твоя задача — сохранять спокойствие и сделать всё строго по их запросу.</p>
+        </div>
+        <div class="brief">
+          <h2>Правила работы</h2>
+          <ol>
+            <li><b>Первый ответ</b> клиенту — в течение 1 минуты.</li>
+            <li><b>Холды</b> даём только с конкретным временем: «вернусь в течение 20 минут», «в течение 30 минут». Нельзя: «как можно скорее», «в кратчайшее время» без цифр.</li>
+            <li><b>Холд нельзя просрочивать.</b> Если не успеваешь — приди к клиенту до конца холда, покажи, что уже нашёл, и дай новый холд: «продолжаю поиски, вернусь в течение Y минут».</li>
+            <li><b>Работаем строго по ТЗ клиента.</b> Просили Москву, а подобрали СПб — критическое нарушение. Просили мощный ПК, а подобрали слабый — критическое. Просили не дальше 1 км, а предложили 1,1 км — некритично, но 5 км и дальше — критично.</li>
+            <li><b>Регион.</b> Если клиент хочет что-то в России — ищи в «LQX-Concierge в РФ», если за границей — в «LQX-Concierge Зарубеж». Перепутать регион — критическое нарушение.</li>
+            <li><b>Бронирование.</b> Звони в заведение прямо из карточки. Уточни: свободные столы, депозит (что входит, как и до какого срока оплатить, условия возврата), сколько держат бронь при опоздании, ограничение по времени, дресс-код, привилегии. Если бронь не на сегодня — попроси подтвердить её клиенту по СМС, а не звонком.</li>
+          </ol>
+          <p class="muted">⏱ В игре время ускорено: 1 минута холда ≈ 7,5 секунды. Время смены видно сверху.</p>
+        </div>
+        <button class="btn gold big" style="width:100%" id="getChatBtn">Получить чат</button>
+        <div style="height:16px"></div>
+      </div>
+      <div id="chatWrap" class="hidden" style="display:flex;flex-direction:column;height:100%">
+        <div id="chatList"></div>
+        <div class="typing" id="typing"></div>
+        <div class="chatbar">
+          <button class="chip" data-tpl="greet">Приветствие</button>
+          <button class="chip" data-tpl="hold20">Холд 20 мин</button>
+          <button class="chip" data-tpl="hold30">Холд 30 мин</button>
+          <button class="chip" data-tpl="late">Не успеваю</button>
+          <button class="chip" id="finishChatBtn" style="background:#4a1f22">Завершить чат</button>
+        </div>
+        <div class="composer">
+          <textarea id="chatInput" placeholder="Сообщение клиенту…"></textarea>
+          <button class="iconbtn" id="sendBtn">➤</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Вкладка: подборщик -->
+    <div class="tab hidden" id="tab-picker">
+      <div class="scroll" id="pickerSections">
+        <h2 style="margin:4px 0 12px">Подборщик</h2>
+        <div class="grid">
+          <button class="tile wide" data-section="food"><b>🍽</b>Рестораны / Бары / Кафе</button>
+          <button class="tile" data-section="goods"><b>🛍</b>Товары</button>
+          <button class="tile" data-section="services"><b>🛠</b>Услуги</button>
+          <button class="tile" data-section="travel"><b>✈️</b>Путешествия</button>
+          <button class="tile" data-section="beauty"><b>💆</b>Красота и здоровье</button>
+        </div>
+      </div>
+      <div class="hidden" id="pickerRegion" style="display:flex;flex-direction:column;height:100%">
+        <div class="crumbs"><button class="back" data-back="sections">‹ Назад</button><b id="regionTitle"></b></div>
+        <div class="scroll">
+          <div class="grid">
+            <button class="tile wide" data-region="RU"><b>🇷🇺</b>LQX-Concierge в РФ</button>
+            <button class="tile wide" data-region="INT"><b>🌍</b>LQX-Concierge Зарубеж</button>
+          </div>
+        </div>
+      </div>
+      <div class="hidden" id="pickerList" style="display:flex;flex-direction:column;height:100%">
+        <div class="crumbs"><button class="back" data-back="region">‹ Назад</button><b id="listTitle"></b></div>
+        <div class="scroll" id="listScroll"></div>
+        <div class="tray hidden" id="tray"><span id="trayText"></span><button class="btn small gold" id="sendPickBtn">Отправить клиенту</button></div>
+      </div>
+    </div>
+
+    <!-- Вкладка: правила -->
+    <div class="tab hidden" id="tab-rules">
+      <div class="scroll" id="rulesCopy"></div>
+    </div>
+  </main>
+  <nav>
+    <button data-tab="chat" class="active"><b>💬</b>Чат<span class="badge hidden" id="chatBadge">!</span></button>
+    <button data-tab="picker"><b>🔎</b>Подборщик</button>
+    <button data-tab="rules"><b>📋</b>Правила</button>
+  </nav>
+</section>
+
+<!-- ЗВОНОК -->
+<div class="modal hidden" id="callModal">
+  <div class="sheet" style="height:92%">
+    <div class="head"><h3 id="callTitle">Звонок</h3><span class="pill" id="callTimer">00:00</span></div>
+    <div class="call-top">
+      <div class="avatar" id="callAvatar">📞</div>
+      <div class="muted" id="callStatus">Соединение…</div>
+    </div>
+    <div class="checklist" id="callChecklist"></div>
+    <div id="callLog"></div>
+    <div class="chatbar">
+      <button class="chip" id="callTplBtn">Шаблон представления</button>
+    </div>
+    <div class="composer">
+      <button class="iconbtn gray hidden" id="micBtn">🎤</button>
+      <textarea id="callInput" placeholder="Что скажете администратору…"></textarea>
+      <button class="iconbtn" id="callSendBtn">➤</button>
+    </div>
+    <div style="padding:0 8px 8px"><button class="btn red" style="width:100%" id="hangupBtn">Завершить звонок</button></div>
+  </div>
+</div>
+
+<!-- БРОНЬ -->
+<div class="modal hidden" id="bookModal">
+  <div class="sheet">
+    <div class="head"><h3 id="bookTitle">Оформить бронь</h3><button class="btn small ghost" data-close="bookModal">✕</button></div>
+    <div class="form">
+      <div><label class="muted">Дата</label>
+        <select id="bookDay"><option value="сегодня">Сегодня</option><option value="завтра">Завтра</option><option value="послезавтра">Послезавтра</option></select></div>
+      <div><label class="muted">Время</label><select id="bookTime"></select></div>
+      <div><label class="muted">Количество гостей</label><input id="bookGuests" type="number" min="1" max="20" value="2"></div>
+      <div><label class="muted">Имя гостя</label><input id="bookName" placeholder="Как записать бронь"></div>
+      <button class="btn gold" id="bookConfirmBtn">Подтвердить бронь</button>
+    </div>
+  </div>
+</div>
+
+<!-- ОТЧЁТ -->
+<div class="modal hidden" id="reportModal">
+  <div class="sheet">
+    <div class="head"><h3>Итоги чата</h3></div>
+    <div class="score" id="reportScore">100</div>
+    <div class="muted" style="text-align:center;margin-bottom:10px" id="reportGrade"></div>
+    <div class="vlist" id="reportList"></div>
+    <div class="form">
+      <button class="btn gold" id="nextChatBtn">Следующий чат</button>
+      <button class="btn ghost" id="toMenuBtn">В меню</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ================== НАСТРОЙКИ ИГРЫ ==================
+const GAME_SPEED = 8;            // во сколько раз игровое время быстрее реального
+const FIRST_RESPONSE_SEC = 60;   // первый ответ клиенту, реальные секунды
+const SHIFT_START = 10 * 60;     // начало смены 10:00 (в минутах)
+
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#181b22"); tg.setBackgroundColor("#0f1115"); } catch (e) {} }
+
+// ================== ДАННЫЕ ==================
+const CITIES = {
+  RU: {
+    "Москва": ["Тверской", "Хамовники", "Арбат", "Пресненский", "Замоскворечье", "Басманный"],
+    "Санкт-Петербург": ["Центральный", "Адмиралтейский", "Петроградский", "Василеостровский"],
+    "Екатеринбург": ["Ленинский", "Кировский", "Верх-Исетский", "Октябрьский"],
+    "Казань": ["Вахитовский", "Приволжский", "Советский", "Ново-Савиновский"],
+    "Магнитогорск": ["Ленинский", "Орджоникидзевский", "Правобережный"],
+  },
+  INT: {
+    "Дубай": ["Downtown", "Dubai Marina", "Jumeirah", "Business Bay"],
+    "Стамбул": ["Бейоглу", "Бешикташ", "Фатих", "Кадыкёй"],
+    "Ереван": ["Кентрон", "Арабкир", "Ачапняк"],
+    "Тбилиси": ["Мтацминда", "Ваке", "Сабуртало", "Старый Тбилиси"],
+    "Париж": ["1-й округ", "8-й округ", "Ле-Маре", "Монмартр"],
+  },
+};
+const CHECK_RANGE = { "Москва": [2500, 9000], "Санкт-Петербург": [2000, 7000], "Екатеринбург": [1500, 5500], "Казань": [1500, 5000],
+  "Магнитогорск": [1000, 4000], "Дубай": [4000, 15000], "Стамбул": [2500, 9000], "Ереван": [1500, 6000], "Тбилиси": [1500, 6000], "Париж": [5000, 16000] };
+const TYPES = ["Ресторан", "Бар", "Кафе"];
+const CUISINES = ["европейская", "итальянская", "грузинская", "японская", "паназиатская", "русская", "средиземноморская", "мясная", "рыбная", "авторская"];
+const INTERIORS = ["Лофт", "Классика", "Современный", "Панорамный", "Эко", "Ар-деко"];
+const DRESS = ["Свободный", "Smart casual", "Casual elegant", "Вечерний"];
+const DRESS_DETAILS = { "Свободный": "свободный, без ограничений", "Smart casual": "smart casual: без спортивной одежды, шорт и шлёпанцев",
+  "Casual elegant": "casual elegant: мужчинам рубашка или поло, без кроссовок", "Вечерний": "вечерний: мужчинам пиджак, дамам вечернее платье или костюм" };
+const EXTRAS = ["Кальян", "Караоке", "Панорамный ресторан", "Лаундж-зона", "Valet parking", "VIP-зал", "Живая музыка", "Сомелье"];
+const PRIVILEGES = ["Комплимент от шефа", "Скидка 10% для клиентов LQX", "Приоритетная посадка", "Бокал игристого каждому гостю", "Бесплатный valet parking"];
+const NAMES_RU_A = ["Белый", "Северный", "Гранатовый", "Мятный", "Бархатный", "Тихий", "Золотой", "Кедровый", "Медный", "Шёлковый", "Дикий", "Старый"];
+const NAMES_RU_B = ["Сад", "Причал", "Купол", "Шафран", "Маяк", "Камин", "Терем", "Двор", "Сапсан", "Вереск", "Фонарь", "Погреб"];
+const NAMES_INT_A = ["Azure", "Golden", "Velvet", "Cedar", "Amber", "Coral", "Silver", "Noor", "Olive", "Saffron", "Lumière", "Atlas"];
+const NAMES_INT_B = ["Terrace", "Lounge", "Bistro", "Kitchen", "House", "Garden", "Grill", "Club", "Room", "Harbour", "Table", "Yard"];
+const STAFF_NAMES = ["Анна", "Мария", "Екатерина", "Дмитрий", "Алексей", "Ольга", "Сергей", "Наталья", "Кирилл", "Виктория", "Арсен", "Лиана"];
+const PERSONAS = ["Виктор Андреевич, владелец сети автосалонов", "Элеонора Павловна, совладелица ювелирного дома",
+  "Артур, топ-менеджер инвестфонда", "Карина, блогер-миллионник", "Геннадий Борисович, крупный девелопер", "Лев Маркович, ресторатор на пенсии"];
+
+// Генератор случайных чисел с зерном, чтобы каталог был одинаковым
+function rng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const R = rng(20261214);
+const pick = (arr, r = Math.random) => arr[Math.floor(r() * arr.length)];
+const rint = (a, b, r = Math.random) => Math.floor(a + r() * (b - a + 1));
+const shuffle = (arr, r = Math.random) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+function buildCatalog() {
+  const list = []; let id = 1;
+  for (const region of ["RU", "INT"]) {
+    for (const city of Object.keys(CITIES[region])) {
+      const districts = CITIES[region][city];
+      const used = new Set();
+      const count = city === "Магнитогорск" ? 12 : 15;
+      for (let i = 0; i < count; i++) {
+        let name;
+        do { name = region === "RU" ? `${pick(NAMES_RU_A, R)} ${pick(NAMES_RU_B, R)}` : `${pick(NAMES_INT_A, R)} ${pick(NAMES_INT_B, R)}`; } while (used.has(name));
+        used.add(name);
+        const [lo, hi] = CHECK_RANGE[city];
+        const type = i % 5 === 0 ? "Бар" : i % 4 === 0 ? "Кафе" : "Ресторан";
+        const avg = Math.round((lo + R() * (hi - lo)) / 100) * 100;
+        const dress = type === "Кафе" ? pick(DRESS.slice(0, 2), R) : pick(DRESS, R);
+        const extras = shuffle(EXTRAS, R).slice(0, rint(1, 4, R));
+        list.push({
+          id: id++, region, city, district: districts[i % districts.length], type, name,
+          cuisine: pick(CUISINES, R), rating: (3.6 + R() * 1.4).toFixed(1), km: +(0.2 + R() * 7.8).toFixed(1),
+          avg, dress, interior: extras.includes("Панорамный ресторан") ? "Панорамный" : pick(INTERIORS, R),
+          deposit: avg > lo + (hi - lo) * 0.45 ? R() > 0.25 : R() > 0.8,
+          privilege: R() > 0.4 ? pick(PRIVILEGES, R) : "", extras,
+        });
+      }
+    }
+  }
+  return list;
+}
+const CATALOG = buildCatalog();
+const byId = (id) => CATALOG.find((v) => v.id === id);
+
+// ================== СОСТОЯНИЕ ==================
+const S = {
+  started: false, clock: SHIFT_START, lastTick: 0,
+  scenario: null, chat: [], violations: [], selection: new Set(), calls: {}, booking: null,
+  firstDeadline: 0, firstAnswered: false, hold: null, pendingEvent: "", clientBusy: false,
+  section: null, region: null, filters: null, finished: false, bookingReported: false, chatsDone: 0,
+};
+
+// ================== СЦЕНАРИЙ ==================
+function matches(v, sc) {
+  return v.region === sc.region && v.city === sc.city && v.type === sc.type &&
+    (!sc.district || v.district === sc.district) && (!sc.maxKm || v.km <= sc.maxKm) &&
+    v.avg <= sc.budget && (!sc.extra || v.extras.includes(sc.extra));
+}
+function newScenario() {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const region = Math.random() < 0.7 ? "RU" : "INT";
+    const pool = CATALOG.filter((v) => v.region === region && v.type !== "Кафе");
+    const target = pick(pool);
+    const sc = { region, city: target.city, type: target.type, guests: rint(2, 8), day: pick(["сегодня", "завтра", "завтра", "послезавтра"]),
+      time: `${rint(12, 21)}:${pick(["00", "30"])}`, persona: pick(PERSONAS), count: 3 };
+    sc.budget = Math.ceil((target.avg + 500) / 1000) * 1000;
+    if (Math.random() < 0.55) sc.district = target.district;
+    if (Math.random() < 0.5) sc.maxKm = Math.max(1, Math.ceil(target.km));
+    if (Math.random() < 0.55) sc.extra = pick(target.extras);
+    const relax = ["district", "maxKm", "extra"];
+    while (CATALOG.filter((v) => matches(v, sc)).length < 3 && relax.length) delete sc[relax.shift()];
+    if (CATALOG.filter((v) => matches(v, sc)).length >= 3) return sc;
+  }
+  return null;
+}
+function typeWord(t, form) {
+  const w = { "Ресторан": ["ресторан", "ресторана", "рестораны"], "Бар": ["бар", "бара", "бары"], "Кафе": ["кафе", "кафе", "кафе"] }[t];
+  return w[form];
+}
+function briefText(sc) {
+  const parts = [`${typeWord(sc.type, 0)} в городе ${sc.city} (${sc.region === "RU" ? "Россия" : "за границей"})`];
+  if (sc.district) parts.push(`район ${sc.district}`);
+  if (sc.maxKm) parts.push(`не дальше ${sc.maxKm} км от центра`);
+  parts.push(`${sc.day} в ${sc.time}`, `${sc.guests} гостей`, `средний чек до ${fmt(sc.budget)} ₽`);
+  if (sc.extra) parts.push(`обязательно: ${sc.extra.toLowerCase()}`);
+  return `Нужно: ${parts.join(", ")}. Сначала подборка из ${sc.count} вариантов, потом клиент выберет один, и оператор должен его забронировать.`;
+}
+function firstMessage(sc) {
+  const where = sc.region === "INT" ? `Я сейчас в ${sc.city === "Париж" ? "Париже" : sc.city === "Дубай" ? "Дубае" : sc.city === "Стамбул" ? "Стамбуле" : sc.city === "Ереван" ? "Ереване" : "Тбилиси"}. ` : "";
+  const dist = sc.district ? `, район ${sc.district}` : "";
+  const km = sc.maxKm ? `, не дальше ${sc.maxKm} км от центра` : "";
+  const extra = sc.extra ? ` Обязательно чтобы был${sc.extra === "Живая музыка" ? "а" : ""} ${sc.extra.toLowerCase()}.` : "";
+  const openers = ["Здравствуйте.", "Добрый.", "Так, слушайте.", "Алло, есть кто живой?"];
+  const closers = ["И побыстрее, я не собираюсь ждать полдня.", "Жду. Надеюсь, в этот раз без косяков.", "Время пошло.", "Только давайте без ваших обычных тормозов."];
+  return `${pick(openers)} ${where}Нужен ${typeWord(sc.type, 0)} в ${sc.city === "Москва" ? "Москве" : sc.city === "Санкт-Петербург" ? "Питере" : sc.city === "Казань" ? "Казани" : sc.city === "Екатеринбург" ? "Екатеринбурге" : sc.city === "Магнитогорск" ? "Магнитогорске" : "городе " + sc.city}${dist}${km}. ${cap(sc.day)} в ${sc.time}, нас будет ${sc.guests}. Средний чек до ${fmt(sc.budget)} ₽.${extra} Скиньте ${sc.count} варианта, я выберу, а вы забронируете. ${pick(closers)}`;
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmt = (n) => Number(n).toLocaleString("ru-RU");
+
+// ================== УТИЛИТЫ ==================
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function clockText(min) { const m = Math.floor(min) % (24 * 60); return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; }
+let toastTimer;
+function toast(text, level = "crit") {
+  document.querySelectorAll(".toast").forEach((t) => t.remove());
+  const el = document.createElement("div"); el.className = `toast ${level}`; el.textContent = text; document.body.appendChild(el);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3800);
+  if (tg && tg.HapticFeedback) try { tg.HapticFeedback.notificationOccurred(level === "good" ? "success" : "warning"); } catch (e) {}
+}
+const LEVEL_NAME = { critical: "Критическое нарушение", serious: "Нарушение", minor: "Замечание" };
+function violate(level, text) {
+  if (S.violations.some((v) => v.text === text)) return;
+  S.violations.push({ level, text, at: clockText(S.clock) });
+  addSystem(`⚠ ${LEVEL_NAME[level]}: ${text}`, level === "critical" ? "crit" : level === "serious" ? "serious" : "");
+  toast(`${LEVEL_NAME[level]}: ${text}`, level === "critical" ? "crit" : level === "serious" ? "serious" : "minor");
+  updateHeader();
+}
+
+// ================== ЭКРАНЫ И ВКЛАДКИ ==================
+$("playBtn").onclick = () => {
+  $("menu").classList.add("hidden"); $("game").classList.remove("hidden");
+  if (!S.started) { S.started = true; S.lastTick = Date.now(); setInterval(tick, 500); }
+  $("rulesCopy").innerHTML = document.querySelector("#briefing .brief:nth-child(2)").outerHTML;
+};
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+function showTab(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== `tab-${name}`));
+  if (name === "chat") { $("chatBadge").classList.add("hidden"); scrollChat(); }
+}
+
+// ================== ТАЙМЕРЫ ==================
+function tick() {
+  const now = Date.now(); const dt = (now - S.lastTick) / 1000; S.lastTick = now;
+  S.clock += (dt * GAME_SPEED) / 60;
+  if (S.scenario && !S.finished) {
+    if (!S.firstAnswered && S.firstDeadline && now > S.firstDeadline) {
+      S.firstAnswered = true;
+      violate("serious", "Первый ответ клиенту дан позже 1 минуты");
+      clientSay("Оператор молчит больше минуты и не ответил на первое сообщение. Возмутись, что тебя игнорируют.");
+    }
+    if (S.hold && !S.hold.expired && S.clock > S.hold.deadline) {
+      S.hold.expired = true;
+      violate("serious", `Просрочен холд (${S.hold.minutes} мин)`);
+      clientSay(`Оператор обещал вернуться в течение ${S.hold.minutes} минут, но время вышло, а результата нет. Устрой разнос за опоздание.`);
+    }
+  }
+  updateHeader();
+}
+function updateHeader() {
+  $("clockPill").textContent = `🕐 ${clockText(S.clock)}`;
+  const crit = S.violations.filter((v) => v.level === "critical").length;
+  $("violPill").textContent = `⚠ ${S.violations.length}`;
+  $("violPill").className = `pill ${crit ? "danger" : S.violations.length ? "warn" : ""}`;
+  const tp = $("timerPill");
+  if (S.scenario && !S.finished && !S.firstAnswered && S.firstDeadline) {
+    const left = Math.max(0, Math.ceil((S.firstDeadline - Date.now()) / 1000));
+    tp.textContent = `Ответ: ${left} с`; tp.className = `pill ${left <= 15 ? "danger" : "warn"}`;
+  } else if (S.scenario && !S.finished && S.hold && !S.hold.expired) {
+    const left = Math.max(0, Math.ceil(S.hold.deadline - S.clock));
+    tp.textContent = `Холд: ${left} мин`; tp.className = `pill ${left <= 5 ? "danger" : "ok"}`;
+  } else tp.className = "pill hidden";
+}
+
+// ================== ЧАТ ==================
+$("getChatBtn").onclick = startChat;
+function startChat() {
+  S.scenario = newScenario();
+  if (!S.scenario) { toast("Не удалось создать сценарий, попробуйте ещё раз"); return; }
+  Object.assign(S, { chat: [], violations: [], selection: new Set(), calls: {}, booking: null, hold: null, pendingEvent: "",
+    firstAnswered: false, finished: false, bookingReported: false, clientChoice: null });
+  $("chatList").innerHTML = "";
+  $("briefing").classList.add("hidden"); $("chatWrap").classList.remove("hidden");
+  addSystem(`Чат №${S.chatsDone + 1} · ${clockText(S.clock)}`);
+  setTimeout(() => {
+    addMsg("client", firstMessage(S.scenario));
+    S.firstDeadline = Date.now() + FIRST_RESPONSE_SEC * 1000;
+  }, 900);
+  renderTray(); if (S.region) renderList();
+}
+function addMsg(from, text) {
+  S.chat.push({ from, text });
+  const el = document.createElement("div"); el.className = `msg ${from}`;
+  el.innerHTML = (from === "client" ? `<span class="who">${esc(S.scenario.persona.split(",")[0])}</span>` : "") + esc(text) + `<span class="meta">${clockText(S.clock)}</span>`;
+  $("chatList").appendChild(el); scrollChat();
+  if (from === "client" && $("tab-chat").classList.contains("hidden")) $("chatBadge").classList.remove("hidden");
+}
+function addSystem(text, cls = "") {
+  const el = document.createElement("div"); el.className = `msg system ${cls}`; el.textContent = text;
+  $("chatList").appendChild(el); scrollChat();
+}
+function scrollChat() { const l = $("chatList"); l.scrollTop = l.scrollHeight; }
+
+const TEMPLATES = {
+  greet: "Здравствуйте! Спасибо, что обратились в LQX-Concierge. Подскажите, пожалуйста, ",
+  hold20: "Спасибо, что уточнили! С радостью подберу для вас варианты. Вернусь к вам с ответом в течение 20 минут, но постараюсь как можно быстрее.",
+  hold30: "Спасибо, что уточнили! С радостью займусь вашим запросом. Вернусь к вам с ответом в течение 30 минут.",
+  late: "Простите, пожалуйста, за задержку. Вот что уже удалось найти: … Продолжаю поиски, вернусь к вам в течение 15 минут.",
+};
+document.querySelectorAll("[data-tpl]").forEach((b) => b.onclick = () => { $("chatInput").value = TEMPLATES[b.dataset.tpl]; $("chatInput").focus(); });
+$("sendBtn").onclick = sendOperator;
+$("chatInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendOperator(); } });
+
+const RE_HOLD_INTENT = /(верн[уё]сь|отпишусь|напишу вам|свяжусь|сообщу|вернусь|дам ответ|пришлю)/i;
+const RE_VAGUE = /(как можно (скорее|быстрее)|в кратчайш|в ближайшее время|скоро верн|чуть позже|немного позже|попозже|сейчас верн|минутк|секундочк)/i;
+function holdMinutes(text) {
+  const t = text.toLowerCase();
+  let m = t.match(/(\d+)\s*(минут|мин\b|мин\.)/); if (m) return +m[1];
+  m = t.match(/(\d+)\s*час/); if (m) return +m[1] * 60;
+  if (/полчаса|получаса/.test(t)) return 30;
+  if (/в течение час|через час/.test(t)) return 60;
+  return 0;
+}
+function sendOperator() {
+  if (!S.scenario || S.finished) return;
+  const text = $("chatInput").value.trim(); if (!text) return;
+  $("chatInput").value = "";
+  addMsg("operator", text);
+  if (!S.firstAnswered) { S.firstAnswered = true; addSystem(`✓ Первый ответ за ${Math.round((Date.now() - (S.firstDeadline - FIRST_RESPONSE_SEC * 1000)) / 1000)} с`); }
+  // Холды
+  const minutes = holdMinutes(text);
+  if (RE_HOLD_INTENT.test(text) || RE_VAGUE.test(text)) {
+    if (minutes) {
+      S.hold = { minutes, deadline: S.clock + minutes, expired: false };
+      addSystem(`⏱ Холд ${minutes} мин — вернуться до ${clockText(S.hold.deadline)}`);
+    } else violate("serious", "Холд без конкретного времени");
+  }
+  let event = S.pendingEvent; S.pendingEvent = "";
+  // Клиент выбрал заведение, а там нет мест
+  const chosenCall = S.clientChoice && S.calls[S.clientChoice];
+  if (chosenCall && chosenCall.done && chosenCall.facts.available === false && !chosenCall.reported) {
+    chosenCall.reported = true;
+    const alt = [...S.selection].map(byId).find((v) => v.id !== S.clientChoice && matches(v, S.scenario) && !(S.calls[v.id] && S.calls[v.id].facts.available === false));
+    if (alt) { S.clientChoice = alt.id; event = `Оператор сообщил, что в выбранном тобой заведении нет мест. С раздражением скажи бронировать тогда «${alt.name}».`; }
+    else event = "Оператор сообщил, что в выбранном заведении нет мест. Возмутись и потребуй найти другие варианты по ТЗ.";
+  }
+  // Сообщение клиенту после брони
+  if (S.booking && !S.bookingReported) {
+    S.bookingReported = true;
+    const f = S.calls[S.booking.venueId].facts;
+    if (!/\d{1,2}[:.]\d{2}/.test(text)) violate("minor", "Клиенту не назвали время брони");
+    if (f.deposit && !/депозит/i.test(text)) violate("serious", "Клиенту не сообщили про депозит");
+    if (S.booking.errors.length) event = `Оператор забронировал с ошибками: ${S.booking.errors.join("; ")}. Устрой разнос.`;
+    else event = "Оператор правильно забронировал стол и сообщил детали. Сухо прими, без благодарностей.";
+    addSystem("Когда закончишь общение, нажми «Завершить чат».");
+  }
+  clientSay(event);
+}
+
+const FALLBACK_LINES = ["Ну и где результат? Я за что вам такие деньги плачу?", "Вы там уснули, что ли? Сколько можно ждать, блин!",
+  "Охренеть сервис. Я жду, а вы молчите.", "Мне некогда с вами возиться, давайте быстрее.", "Ну? Я жду. Работайте."];
+async function clientSay(event = "") {
+  if (S.clientBusy) { S.pendingEvent = [S.pendingEvent, event].filter(Boolean).join(" "); return; }
+  S.clientBusy = true; $("typing").textContent = `${S.scenario.persona.split(",")[0]} печатает…`;
+  let text = "";
+  try {
+    const r = await fetch("/api/client", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ brief: briefText(S.scenario), persona: S.scenario.persona, history: S.chat.filter((m) => m.from !== "system").slice(-14), event }) });
+    if (r.ok) text = (await r.json()).text || "";
+  } catch (e) {}
+  await new Promise((res) => setTimeout(res, 600 + Math.random() * 900));
+  if (!text) text = pick(FALLBACK_LINES);
+  S.clientBusy = false; $("typing").textContent = "";
+  if (S.finished) return;
+  addMsg("client", text);
+  if (S.pendingEvent) { const ev = S.pendingEvent; S.pendingEvent = ""; setTimeout(() => clientSay(ev), 400); }
+}
+
+// ================== ПОДБОРЩИК ==================
+const SECTION_NAMES = { food: "Рестораны / Бары / Кафе", goods: "Товары", services: "Услуги", travel: "Путешествия", beauty: "Красота и здоровье" };
+document.querySelectorAll("[data-section]").forEach((b) => b.onclick = () => {
+  S.section = b.dataset.section; $("regionTitle").textContent = SECTION_NAMES[S.section];
+  $("pickerSections").classList.add("hidden"); $("pickerRegion").classList.remove("hidden");
+});
+document.querySelectorAll("[data-region]").forEach((b) => b.onclick = () => {
+  S.region = b.dataset.region; S.filters = defaultFilters();
+  $("listTitle").textContent = `${SECTION_NAMES[S.section]} · ${S.region === "RU" ? "РФ" : "Зарубеж"}`;
+  $("pickerRegion").classList.add("hidden"); $("pickerList").classList.remove("hidden"); renderList();
+});
+document.querySelectorAll("[data-back]").forEach((b) => b.onclick = () => {
+  if (b.dataset.back === "sections") { $("pickerRegion").classList.add("hidden"); $("pickerSections").classList.remove("hidden"); }
+  else { $("pickerList").classList.add("hidden"); $("pickerRegion").classList.remove("hidden"); }
+});
+function defaultFilters() { return { q: "", types: [], stars: "", dress: "", deposit: "", priv: false, interior: "", check: "", city: "", district: "", extras: [], open: false }; }
+
+function renderList() {
+  const box = $("listScroll");
+  if (S.section !== "food") {
+    box.innerHTML = `<div class="brief"><h2>${SECTION_NAMES[S.section]}</h2><p>Раздел в разработке. Пока клиенты обращаются с ресторанами, барами и кафе.</p></div>`;
+    $("tray").classList.add("hidden"); return;
+  }
+  const f = S.filters; const cities = Object.keys(CITIES[S.region]);
+  const districts = f.city ? CITIES[S.region][f.city] : [];
+  const opt = (arr, val, empty) => `<option value="">${empty}</option>` + arr.map((x) => `<option ${x == val ? "selected" : ""} value="${esc(x)}">${esc(x)}</option>`).join("");
+  let html = `<div class="filters">
+    <input id="fq" placeholder="🔎 Поиск по названию" value="${esc(f.q)}">
+    <button class="chip" id="fToggle" style="margin-top:8px">${f.open ? "Скрыть фильтры ▲" : "Фильтры ▼"}</button>
+    <div class="${f.open ? "" : "hidden"}">
+      <div class="chips">${TYPES.map((t) => `<button class="chip ${f.types.includes(t) ? "on" : ""}" data-ftype="${t}">${t}</button>`).join("")}</div>
+      <div class="frow">
+        <div><label>Локация (город)</label><select id="fcity">${opt(cities, f.city, "Все города")}</select></div>
+        <div><label>Район</label><select id="fdistrict" ${f.city ? "" : "disabled"}>${opt(districts, f.district, f.city ? "Все районы" : "Сначала город")}</select></div>
+        <div><label>Звёздность</label><select id="fstars">${opt(["3.5", "4.0", "4.5"], f.stars, "Любая")}</select></div>
+        <div><label>Средний чек до, ₽</label><select id="fcheck">${opt(["1500", "2000", "3000", "4000", "5000", "7000", "10000", "15000"], f.check, "Любой")}</select></div>
+        <div><label>Дресс-код</label><select id="fdress">${opt(DRESS, f.dress, "Любой")}</select></div>
+        <div><label>Депозит</label><select id="fdeposit">${opt(["Нет", "Есть"], f.deposit, "Неважно")}</select></div>
+        <div><label>Интерьер</label><select id="finterior">${opt(INTERIORS, f.interior, "Любой")}</select></div>
+        <div><label>Привилегии</label><select id="fpriv"><option value="">Неважно</option><option value="1" ${f.priv ? "selected" : ""}>Только с привилегиями</option></select></div>
+      </div>
+      <label class="muted" style="display:block;margin-top:10px">Дополнительные категории</label>
+      <div class="chips">${EXTRAS.map((x) => `<button class="chip ${f.extras.includes(x) ? "on" : ""}" data-fextra="${x}">${x}</button>`).join("")}</div>
+      <button class="chip" id="fReset" style="margin-top:10px">Сбросить фильтры</button>
+    </div>
+  </div>`;
+  const list = CATALOG.filter((v) => v.region === S.region &&
+    (!f.q || v.name.toLowerCase().includes(f.q.toLowerCase())) && (!f.types.length || f.types.includes(v.type)) &&
+    (!f.city || v.city === f.city) && (!f.district || v.district === f.district) && (!f.stars || +v.rating >= +f.stars) &&
+    (!f.check || v.avg <= +f.check) && (!f.dress || v.dress === f.dress) && (!f.deposit || (f.deposit === "Есть") === v.deposit) &&
+    (!f.interior || v.interior === f.interior) && (!f.priv || v.privilege) && f.extras.every((x) => v.extras.includes(x)));
+  html += `<div class="muted" style="margin:0 2px 8px">Найдено: ${list.length}</div>`;
+  html += list.map(venueCard).join("") || `<div class="muted">Ничего не найдено. Измените фильтры.</div>`;
+  box.innerHTML = html;
+  // обработчики фильтров
+  const rer = () => renderList();
+  $("fq").oninput = (e) => { f.q = e.target.value; clearTimeout(S.qTimer); S.qTimer = setTimeout(() => { rer(); const i = $("fq"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 350); };
+  $("fToggle").onclick = () => { f.open = !f.open; rer(); };
+  const bindSel = (id, key, after) => { const el = $(id); if (el) el.onchange = (e) => { f[key] = e.target.value; if (after) after(); rer(); }; };
+  bindSel("fcity", "city", () => { f.district = ""; }); bindSel("fdistrict", "district"); bindSel("fstars", "stars"); bindSel("fcheck", "check");
+  bindSel("fdress", "dress"); bindSel("fdeposit", "deposit"); bindSel("finterior", "interior");
+  $("fpriv").onchange = (e) => { f.priv = !!e.target.value; rer(); };
+  box.querySelectorAll("[data-ftype]").forEach((b) => b.onclick = () => { toggleArr(f.types, b.dataset.ftype); rer(); });
+  box.querySelectorAll("[data-fextra]").forEach((b) => b.onclick = () => { toggleArr(f.extras, b.dataset.fextra); rer(); });
+  $("fReset").onclick = () => { S.filters = defaultFilters(); S.filters.open = true; rer(); };
+  box.querySelectorAll("[data-call]").forEach((b) => b.onclick = () => openCall(+b.dataset.call));
+  box.querySelectorAll("[data-pick]").forEach((b) => b.onclick = () => { const id = +b.dataset.pick; S.selection.has(id) ? S.selection.delete(id) : S.selection.add(id); renderList(); renderTray(); });
+  box.querySelectorAll("[data-book]").forEach((b) => b.onclick = () => openBooking(+b.dataset.book));
+  renderTray();
+}
+const toggleArr = (arr, x) => { const i = arr.indexOf(x); i >= 0 ? arr.splice(i, 1) : arr.push(x); };
+function venueCard(v) {
+  const call = S.calls[v.id];
+  let status = "";
+  if (call && call.done) status = call.facts.available
+    ? `<div class="status-call" style="color:var(--ok)">✓ Звонок: столы есть${call.confirmed ? "" : " (наличие не уточнили)"}</div>`
+    : call.askedAvail ? `<div class="status-call" style="color:var(--danger)">✕ Звонок: полная посадка</div>` : `<div class="status-call muted">Звонок был, наличие столов не уточнили</div>`;
+  if (S.booking && S.booking.venueId === v.id) status += `<div class="status-call" style="color:var(--accent)">★ Бронь: ${esc(S.booking.day)}, ${esc(S.booking.time)}, ${S.booking.guests} гостей</div>`;
+  const canBook = call && call.done && call.facts.available && call.confirmed && S.scenario && !S.booking;
+  return `<div class="venue ${S.selection.has(v.id) ? "picked" : ""}">
+    <h3>${esc(v.name)}</h3>
+    <div class="row">${v.type} · ${v.cuisine} кухня · ★ ${v.rating}</div>
+    <div class="row">📍 ${esc(v.city)}, ${esc(v.district)} · ${String(v.km).replace(".", ",")} км от центра</div>
+    <div class="row">💳 Средний чек ~${fmt(v.avg)} ₽ · Депозит: ${v.deposit ? "есть" : "нет"}</div>
+    <div class="row">👔 Дресс-код: ${v.dress} · Интерьер: ${v.interior}</div>
+    ${v.privilege ? `<div class="row">🎁 ${esc(v.privilege)}</div>` : ""}
+    <div class="tags">${v.extras.map((x) => `<span>${x}</span>`).join("")}</div>
+    ${status}
+    <div class="actions">
+      <button class="btn small" data-call="${v.id}">📞 Позвонить</button>
+      <button class="btn small ${S.selection.has(v.id) ? "gold" : "ghost"}" data-pick="${v.id}">${S.selection.has(v.id) ? "✓ В подборке" : "＋ В подборку"}</button>
+      ${canBook ? `<button class="btn small gold" data-book="${v.id}">Оформить бронь</button>` : ""}
+    </div>
+  </div>`;
+}
+function renderTray() {
+  const n = S.selection.size;
+  $("tray").classList.toggle("hidden", !n || S.section !== "food");
+  $("trayText").textContent = `В подборке: ${n}`;
+}
+$("sendPickBtn").onclick = sendSelection;
+function sendSelection() {
+  if (!S.scenario || S.finished) { toast("Сначала получите чат с клиентом", "minor"); return; }
+  const items = [...S.selection].map(byId);
+  const lines = items.map((v, i) => `${i + 1}. «${v.name}» — ${v.type.toLowerCase()}, ${v.city}, ${v.district}, ${String(v.km).replace(".", ",")} км от центра. Средний чек ~${fmt(v.avg)} ₽, дресс-код: ${v.dress.toLowerCase()}${v.extras.length ? ", " + v.extras.join(", ").toLowerCase() : ""}.`);
+  const text = `Подготовил для вас подборку:\n\n${lines.join("\n\n")}\n\nПожалуйста, дайте знать, если вам понравится какой-то из вариантов. Помогу с бронированием или продолжу поиски.`;
+  showTab("chat");
+  addMsg("operator", text);
+  if (!S.firstAnswered) S.firstAnswered = true;
+  // Проверка по ТЗ
+  const sc = S.scenario; const errs = [];
+  for (const v of items) {
+    if (v.region !== sc.region) { violate("critical", `Подборка не в том регионе: клиенту нужно ${sc.region === "RU" ? "в РФ" : "за рубежом"}`); errs.push(`«${v.name}» вообще не в том регионе`); continue; }
+    if (v.city !== sc.city) { violate("critical", `Не тот город: просили ${sc.city}, а «${v.name}» в городе ${v.city}`); errs.push(`«${v.name}» в другом городе`); continue; }
+    if (v.type !== sc.type) { violate("serious", `Просили ${typeWord(sc.type, 0)}, а «${v.name}» — ${v.type.toLowerCase()}`); errs.push(`«${v.name}» не ${typeWord(sc.type, 0)}`); }
+    if (sc.district && v.district !== sc.district) { violate("serious", `«${v.name}» не в районе ${sc.district}`); errs.push(`«${v.name}» в другом районе`); }
+    if (sc.maxKm && v.km > sc.maxKm) {
+      const over = v.km - sc.maxKm;
+      if (over >= 4) { violate("critical", `«${v.name}» в ${v.km} км от центра при лимите ${sc.maxKm} км`); errs.push(`«${v.name}» слишком далеко`); }
+      else if (over >= 1) { violate("serious", `«${v.name}» дальше лимита на ${over.toFixed(1)} км`); errs.push(`«${v.name}» далековато`); }
+      else violate("minor", `«${v.name}» немного дальше лимита (${v.km} км при ${sc.maxKm} км)`);
+    }
+    if (v.avg > sc.budget * 1.2) { violate("critical", `«${v.name}»: средний чек ${fmt(v.avg)} ₽ сильно выше бюджета ${fmt(sc.budget)} ₽`); errs.push(`«${v.name}» не по бюджету`); }
+    else if (v.avg > sc.budget) violate("minor", `«${v.name}»: средний чек немного выше бюджета`);
+    if (sc.extra && !v.extras.includes(sc.extra)) { violate("serious", `В «${v.name}» нет обязательного: ${sc.extra.toLowerCase()}`); errs.push(`в «${v.name}» нет «${sc.extra.toLowerCase()}»`); }
+  }
+  if (items.length < 3) violate("minor", `В подборке ${items.length} вариант(а), а клиент просил ${sc.count}`);
+  if (items.length > 5) violate("minor", "Слишком много вариантов в подборке");
+  S.hold = null;
+  if (errs.length) clientSay(`Оператор прислал подборку с ошибками: ${errs.join("; ")}. Устрой разнос и укажи на ошибки.`);
+  else {
+    const good = items.filter((v) => matches(v, sc));
+    const choice = pick(good.length ? good : items);
+    S.clientChoice = choice.id;
+    clientSay(`Оператор прислал нормальную подборку по ТЗ. Выбери вариант «${choice.name}» и потребуй его забронировать на условиях из ТЗ.`);
+  }
+}
+
+// ================== ЗВОНОК ==================
+const TOPICS = [
+  { key: "avail", label: "Свободные столы", re: /(стол|свобод|мест[ао]?\b|брон)/i },
+  { key: "deposit", label: "Депозит", re: /депозит/i },
+  { key: "includes", label: "Что входит в депозит", re: /(входит|включ|винн|в него|в депозит)/i, need: (f) => f.deposit },
+  { key: "payment", label: "Способ оплаты", re: /(оплат|ссылк|qr|кьюар|реквизит|как.*платить)/i, need: (f) => f.deposit },
+  { key: "deadline", label: "Срок оплаты", re: /(срок|до какого|в течени|сколько.*времени|когда.*оплат)/i, need: (f) => f.deposit && f.paymentDeadline },
+  { key: "refund", label: "Возврат депозита", re: /(возврат|вернуть|верн[её]т|отмен)/i, need: (f) => f.deposit && f.refund },
+  { key: "late", label: "Опоздание", re: /(опозд|держ)/i },
+  { key: "limit", label: "Ограничение по времени", re: /(огранич|по времени|сколько.*сидеть|до скольки|лимит)/i },
+  { key: "dress", label: "Дресс-код", re: /(дресс|дрес|одежд)/i },
+  { key: "priv", label: "Привилегии", re: /(привилег|комплимент|бонус|скидк|особ.*услов)/i },
+  { key: "sms", label: "СМС вместо звонка", re: /(смс|sms|сообщени|не звон)/i, need: (f, sc) => sc && sc.day !== "сегодня" },
+];
+function makeFacts(v) {
+  const payment = pick(["по ссылке", "по QR-коду", "по реквизитам", "по факту посещения"]);
+  const prepaid = payment !== "по факту посещения";
+  return {
+    available: Math.random() < (S.clientChoice === v.id ? 0.75 : 0.7),
+    deposit: v.deposit, depositAmount: rint(2, 10) * 1000,
+    depositIncludes: pick(["все блюда и напитки из меню, включая винную карту", "блюда и напитки из меню, без винной карты"]),
+    payment, paymentDeadline: prepaid ? pick(["в течение 2 часов", "в течение 3 часов", "в течение дня"]) : "",
+    refund: prepaid ? pick(["при отмене не позднее чем за 24 часа до визита", "при отмене не позднее чем за 12 часов", "при отмене не позднее чем за 6 часов"]) : "",
+    lateHold: pick(["15 минут", "20 минут", "30 минут"]), timeLimit: pick(["отсутствует", "1 час 30 минут", "2 часа", "2 часа 30 минут", "3 часа"]),
+    dressCode: DRESS_DETAILS[v.dress], privileges: v.privilege || "нет",
+  };
+}
+let CALL = null;
+const audio = new Audio();
+// короткая тишина, чтобы iOS разрешил дальнейшее воспроизведение звука
+const SILENT_WAV = (() => {
+  const n = 800, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf);
+  const w = (o, s) => [...s].forEach((ch, i) => d.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF"); d.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true);
+  d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 16000, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+  w(36, "data"); d.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+})();
+let callTimerInt;
+function openCall(id) {
+  const v = byId(id);
+  if (!S.calls[id]) S.calls[id] = { facts: makeFacts(v), asked: {}, log: [], done: false };
+  const c = S.calls[id];
+  CALL = { id, v, c, staff: pick(STAFF_NAMES), voiceId: "", started: Date.now(), browserVoice: null };
+  c.log = [];
+  $("callTitle").textContent = `${v.type} «${v.name}»`;
+  $("callStatus").textContent = "Идут гудки…"; $("callLog").innerHTML = ""; $("callInput").value = "";
+  $("callModal").classList.remove("hidden");
+  renderChecklist();
+  // разблокируем звук на iOS в момент нажатия
+  try { audio.src = SILENT_WAV; audio.play().catch(() => {}); } catch (e) {}
+  if (window.speechSynthesis) try { speechSynthesis.speak(new SpeechSynthesisUtterance("")); } catch (e) {}
+  clearInterval(callTimerInt);
+  callTimerInt = setInterval(() => { const s = Math.floor((Date.now() - CALL.started) / 1000); $("callTimer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }, 500);
+  setTimeout(() => {
+    if (!CALL || CALL.id !== id) return;
+    $("callStatus").textContent = `На линии: ${CALL.staff}, администратор`;
+    staffSay(`Добрый день, ${v.type.toLowerCase()} «${v.name}», меня зовут ${CALL.staff}, чем могу вам помочь?`);
+  }, 1800);
+}
+function renderChecklist() {
+  if (!CALL) return;
+  const f = CALL.c.facts;
+  $("callChecklist").innerHTML = "Уточнить: " + TOPICS.filter((t) => !t.need || t.need(f, S.scenario))
+    .map((t) => `<span class="${CALL.c.asked[t.key] ? "done" : ""}">${CALL.c.asked[t.key] ? "✓" : "○"} ${t.label}</span>`).join("");
+}
+function logCall(from, text) {
+  CALL.c.log.push({ from, text });
+  const el = document.createElement("div"); el.className = `msg ${from === "staff" ? "staff" : "operator"}`; el.textContent = text;
+  $("callLog").appendChild(el); $("callLog").scrollTop = $("callLog").scrollHeight;
+}
+async function staffSay(text) {
+  logCall("staff", text);
+  await speak(text);
+}
+async function speak(text) {
+  const av = $("callAvatar"); av.classList.add("talking");
+  let played = false;
+  try {
+    const r = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, voiceId: CALL && CALL.voiceId, initData: tg ? tg.initData : "" }) });
+    if (r.ok) {
+      if (CALL) CALL.voiceId = r.headers.get("x-voice-id") || CALL.voiceId;
+      const blob = await r.blob();
+      audio.src = URL.createObjectURL(blob);
+      await audio.play(); played = true;
+      await new Promise((res) => { audio.onended = res; audio.onerror = res; });
+    }
+  } catch (e) {}
+  if (!played && window.speechSynthesis) {
+    await new Promise((res) => {
+      const u = new SpeechSynthesisUtterance(text); u.lang = "ru-RU";
+      const ru = speechSynthesis.getVoices().filter((x) => /^ru/i.test(x.lang));
+      if (ru.length) { if (CALL && !CALL.browserVoice) CALL.browserVoice = pick(ru); if (CALL) u.voice = CALL.browserVoice; }
+      u.onend = res; u.onerror = res; speechSynthesis.speak(u); setTimeout(res, 12000);
+    });
+  }
+  av.classList.remove("talking");
+}
+$("callSendBtn").onclick = callSend;
+$("callInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); callSend(); } });
+async function callSend() {
+  if (!CALL || CALL.busy) return;
+  const text = $("callInput").value.trim(); if (!text) return;
+  $("callInput").value = ""; logCall("operator", text);
+  TOPICS.forEach((t) => { if (t.re.test(text)) CALL.c.asked[t.key] = true; });
+  if (CALL.c.asked.avail) CALL.c.askedAvail = true;
+  renderChecklist();
+  CALL.busy = true; $("callStatus").textContent = `${CALL.staff} отвечает…`;
+  let reply = "";
+  try {
+    const r = await fetch("/api/staff", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ venue: CALL.v, facts: CALL.c.facts, staffName: CALL.staff, history: CALL.c.log.slice(-14) }) });
+    if (r.ok) reply = (await r.json()).text || "";
+  } catch (e) {}
+  if (!reply) reply = CALL.c.asked.avail ? (CALL.c.facts.available ? "Да, на это время столы есть." : "К сожалению, на это время у нас полная посадка.") : "Да, слушаю вас.";
+  if (!CALL) return;
+  CALL.busy = false; $("callStatus").textContent = `На линии: ${CALL.staff}, администратор`;
+  await staffSay(reply);
+}
+$("callTplBtn").onclick = () => {
+  $("callInput").value = "Добрый день, меня зовут …, я представляю LQX-Concierge сервис. Наш клиент хотел бы забронировать столик на (дата / время / количество персон), подскажите, пожалуйста, будут ли у вас свободные столики на эту дату и время?";
+  $("callInput").focus();
+};
+$("hangupBtn").onclick = hangup;
+function hangup() {
+  if (!CALL) return;
+  const c = CALL.c; c.done = true; c.confirmed = !!c.asked.avail;
+  try { audio.pause(); } catch (e) {} if (window.speechSynthesis) speechSynthesis.cancel();
+  clearInterval(callTimerInt);
+  $("callModal").classList.add("hidden");
+  if (S.scenario && c.asked.avail) toast(c.facts.available ? "Столы есть — можно оформлять бронь" : "Полная посадка — сообщите клиенту", c.facts.available ? "good" : "minor");
+  CALL = null;
+  if (S.region) renderList();
+}
+// Голосовой ввод, если браузер умеет
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {
+  $("micBtn").classList.remove("hidden");
+  $("micBtn").onclick = () => {
+    const rec = new SR(); rec.lang = "ru-RU"; rec.interimResults = false;
+    $("micBtn").style.background = "var(--danger)";
+    rec.onresult = (e) => { $("callInput").value = e.results[0][0].transcript; };
+    rec.onend = () => { $("micBtn").style.background = ""; if ($("callInput").value.trim()) callSend(); };
+    try { rec.start(); } catch (e) { $("micBtn").style.background = ""; }
+  };
+}
+
+// ================== БРОНЬ ==================
+(function fillTimes() { let h = ""; for (let m = 10 * 60; m <= 23 * 60 + 30; m += 30) h += `<option>${clockText(m)}</option>`; $("bookTime").innerHTML = h; })();
+let BOOK_ID = null;
+function openBooking(id) {
+  BOOK_ID = id; $("bookTitle").textContent = `Бронь: «${byId(id).name}»`;
+  $("bookModal").classList.remove("hidden");
+}
+document.querySelectorAll("[data-close]").forEach((b) => b.onclick = () => $(b.dataset.close).classList.add("hidden"));
+$("bookConfirmBtn").onclick = () => {
+  const v = byId(BOOK_ID); const sc = S.scenario; const c = S.calls[BOOK_ID];
+  const b = { venueId: BOOK_ID, day: $("bookDay").value, time: $("bookTime").value, guests: +$("bookGuests").value, errors: [] };
+  if (S.clientChoice && BOOK_ID !== S.clientChoice) { violate("critical", `Забронирован не тот вариант, который выбрал клиент`); b.errors.push("забронировали не тот ресторан"); }
+  else if (!S.clientChoice) violate("serious", "Бронь оформлена до того, как клиент выбрал вариант");
+  if (!matches(v, sc)) { violate("critical", "Забронированное заведение не подходит под ТЗ"); b.errors.push("место не подходит под ТЗ"); }
+  if (b.day !== sc.day) { violate("critical", `Не та дата: просили «${sc.day}», забронировали «${b.day}»`); b.errors.push(`дата ${b.day} вместо ${sc.day}`); }
+  if (b.time !== sc.time) { violate("critical", `Не то время: просили ${sc.time}, забронировали ${b.time}`); b.errors.push(`время ${b.time} вместо ${sc.time}`); }
+  if (b.guests !== sc.guests) { violate("critical", `Не то количество гостей: ${b.guests} вместо ${sc.guests}`); b.errors.push(`${b.guests} гостей вместо ${sc.guests}`); }
+  const missed = TOPICS.filter((t) => t.key !== "avail" && (!t.need || t.need(c.facts, sc)) && !c.asked[t.key]).map((t) => t.label.toLowerCase());
+  if (missed.length) violate("minor", `Не уточнили у заведения: ${missed.join(", ")}`);
+  S.booking = b; S.hold = null;
+  $("bookModal").classList.add("hidden");
+  toast("Бронь оформлена. Сообщите клиенту детали.", "good");
+  renderList(); showTab("chat");
+  addSystem(`★ Бронь: «${v.name}», ${b.day}, ${b.time}, ${b.guests} гостей. Напиши клиенту детали брони.`);
+};
+
+// ================== ЗАВЕРШЕНИЕ И ОТЧЁТ ==================
+$("finishChatBtn").onclick = () => {
+  if (!S.scenario || S.finished) return;
+  if (!S.booking) violate("critical", "Чат закрыт без выполнения запроса клиента");
+  else if (!S.bookingReported) violate("serious", "Клиенту не сообщили детали брони");
+  S.finished = true; S.chatsDone++;
+  showReport();
+};
+function showReport() {
+  const c = S.violations.filter((v) => v.level === "critical").length;
+  const s = S.violations.filter((v) => v.level === "serious").length;
+  const m = S.violations.filter((v) => v.level === "minor").length;
+  const score = Math.max(0, 100 - c * 30 - s * 12 - m * 4);
+  $("reportScore").textContent = score;
+  $("reportScore").style.color = score >= 85 ? "var(--ok)" : score >= 60 ? "var(--warn)" : "var(--danger)";
+  $("reportGrade").textContent = score >= 85 ? "Отличная работа! Наставник доволен." : score >= 60 ? "Неплохо, но есть над чем поработать." : c ? "Есть критические нарушения. Перечитай правила." : "Нужно больше практики.";
+  const order = { critical: 0, serious: 1, minor: 2 };
+  $("reportList").innerHTML = S.violations.length
+    ? S.violations.slice().sort((a, b) => order[a.level] - order[b.level]).map((v) => `<div>${v.level === "critical" ? "🔴" : v.level === "serious" ? "🟠" : "🔵"} ${esc(v.text)} <span class="muted">· ${v.at}</span></div>`).join("")
+    : `<div>✅ Нарушений нет</div>`;
+  $("reportModal").classList.remove("hidden");
+}
+$("nextChatBtn").onclick = () => { $("reportModal").classList.add("hidden"); S.selection.clear(); startChat(); showTab("chat"); };
+$("toMenuBtn").onclick = () => {
+  $("reportModal").classList.add("hidden"); S.scenario = null; S.selection.clear();
+  $("chatWrap").classList.add("hidden"); $("briefing").classList.remove("hidden");
+  $("game").classList.add("hidden"); $("menu").classList.remove("hidden");
+};
+</script>
+</body>
+</html>
